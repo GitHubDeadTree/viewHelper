@@ -1484,6 +1484,213 @@ MIXED MODE BENEFITS:
 
         plt.show()
 
+    def evaluate_cir_comprehensive(self):
+        """
+        Perform comprehensive CIR evaluation with LoS enhancements
+        
+        Returns:
+            dict: Comprehensive evaluation results
+        """
+        print("🔬 Performing comprehensive CIR evaluation...")
+        
+        # Ensure CIR is calculated
+        if self.cir_discrete is None:
+            self.calculate_cir_discrete()
+        
+        # Initialize results dictionary
+        evaluation_results = {
+            'timestamp': pd.Timestamp.now().strftime('%Y-%m-%d %H:%M:%S'),
+            'total_paths': len(self.path_data) if self.path_data is not None else 0
+        }
+        
+        try:
+            # 1. Temporal characteristics evaluation
+            print("   Evaluating temporal characteristics...")
+            temporal_results = self.evaluate_cir_temporal()
+            evaluation_results['temporal'] = temporal_results
+            
+        except Exception as e:
+            print(f"   Warning: Temporal evaluation failed: {e}")
+            evaluation_results['temporal'] = {}
+        
+        try:
+            # 2. Angular distribution evaluation
+            print("   Evaluating angular distribution...")
+            angular_results = self.evaluate_angular_distribution()
+            evaluation_results['angular'] = angular_results
+            
+        except Exception as e:
+            print(f"   Warning: Angular evaluation failed: {e}")
+            evaluation_results['angular'] = {}
+        
+        try:
+            # 3. Link budget evaluation
+            print("   Evaluating link budget...")
+            link_budget_results = self.evaluate_link_budget()
+            evaluation_results['link_budget'] = link_budget_results
+            
+        except Exception as e:
+            print(f"   Warning: Link budget evaluation failed: {e}")
+            evaluation_results['link_budget'] = {}
+        
+        # 4. LoS/NLoS specific analysis
+        print("   Analyzing LoS/NLoS contributions...")
+        los_nlos_analysis = self.analyze_los_nlos_contribution()
+        evaluation_results['los_nlos_analysis'] = los_nlos_analysis
+        
+        # 5. Data quality assessment
+        print("   Assessing data quality...")
+        data_quality = {
+            'total_paths': evaluation_results['total_paths'],
+            'valid_paths': evaluation_results['total_paths'],  # All loaded paths are valid
+            'los_paths': los_nlos_analysis['los_paths_count'],
+            'nlos_paths': los_nlos_analysis['nlos_paths_count'],
+            'data_completeness': 1.0 if evaluation_results['total_paths'] > 0 else 0.0
+        }
+        evaluation_results['data_quality'] = data_quality
+        
+        # 6. Frequency domain analysis (simplified)
+        print("   Analyzing frequency characteristics...")
+        try:
+            if self.cir_discrete is not None and len(self.cir_discrete) > 0:
+                # Calculate basic frequency characteristics
+                time_resolution_ns = (self.time_axis[1] - self.time_axis[0]) * 1e9 if len(self.time_axis) > 1 else 1.0
+                
+                # Estimate coherence bandwidth (simplified)
+                rms_delay = temporal_results.get('rms_delay_spread_ns', 0) * 1e-9
+                coherence_bandwidth_hz = 1 / (2 * np.pi * rms_delay) if rms_delay > 0 else 1e6
+                coherence_bandwidth_mhz = coherence_bandwidth_hz / 1e6
+                
+                frequency_results = {
+                    'time_resolution_ns': time_resolution_ns,
+                    'coherence_bandwidth_MHz': coherence_bandwidth_mhz,
+                    'frequency_analysis_available': True
+                }
+            else:
+                frequency_results = {
+                    'time_resolution_ns': 1.0,
+                    'coherence_bandwidth_MHz': 0.0,
+                    'frequency_analysis_available': False
+                }
+            
+            evaluation_results['frequency'] = frequency_results
+            
+        except Exception as e:
+            print(f"   Warning: Frequency analysis failed: {e}")
+            evaluation_results['frequency'] = {'frequency_analysis_available': False}
+        
+        # 7. Multipath analysis
+        print("   Analyzing multipath characteristics...")
+        try:
+            if self.path_data is not None:
+                reflection_counts = self.path_data['ReflectionCount'].values
+                unique_reflections = sorted(set(reflection_counts))
+                
+                bounce_groups = {}
+                total_power = los_nlos_analysis['los_total_power_W'] + los_nlos_analysis['nlos_total_power_W']
+                
+                for ref_count in unique_reflections:
+                    mask = reflection_counts == ref_count
+                    count = np.sum(mask)
+                    
+                    if ref_count == 0:  # LoS paths
+                        power = los_nlos_analysis['los_total_power_W']
+                    else:  # NLoS paths - estimate from total
+                        power = los_nlos_analysis['nlos_total_power_W'] * count / los_nlos_analysis['nlos_paths_count'] if los_nlos_analysis['nlos_paths_count'] > 0 else 0
+                    
+                    power_ratio = power / total_power if total_power > 0 else 0
+                    
+                    bounce_groups[ref_count] = {
+                        'count': count,
+                        'power_W': power,
+                        'power_ratio': power_ratio
+                    }
+                
+                multipath_results = {
+                    'bounce_groups': bounce_groups,
+                    'max_reflections': max(unique_reflections) if unique_reflections else 0,
+                    'multipath_available': True
+                }
+            else:
+                multipath_results = {'multipath_available': False}
+            
+            evaluation_results['multipath'] = multipath_results
+            
+        except Exception as e:
+            print(f"   Warning: Multipath analysis failed: {e}")
+            evaluation_results['multipath'] = {'multipath_available': False}
+        
+        # 8. Calculate overall quality score
+        print("   Calculating quality score...")
+        quality_score = self._calculate_quality_score(evaluation_results)
+        evaluation_results['quality_score'] = quality_score
+        
+        # 9. Summary information
+        evaluation_results['summary'] = {
+            'total_paths_evaluated': evaluation_results['total_paths'],
+            'cir_time_bins': len(self.cir_discrete) if self.cir_discrete is not None else 0,
+            'evaluation_timestamp': evaluation_results['timestamp'],
+            'los_formula_active': los_nlos_analysis['los_paths_count'] > 0,
+            'mixed_mode_active': los_nlos_analysis['nlos_paths_count'] > 0
+        }
+        
+        print(f"✅ Comprehensive evaluation complete (Quality Score: {quality_score}/100)")
+        return evaluation_results
+    
+    def _calculate_quality_score(self, evaluation_results):
+        """
+        Calculate overall quality score based on evaluation results
+        
+        Args:
+            evaluation_results (dict): Evaluation results
+            
+        Returns:
+            int: Quality score (0-100)
+        """
+        score = 0
+        
+        # RMS delay spread score (25 points)
+        if 'temporal' in evaluation_results:
+            rms_delay = evaluation_results['temporal'].get('rms_delay_spread_ns', 0)
+            if rms_delay < 5.0:
+                score += 25
+            elif rms_delay < 10.0:
+                score += 15
+            else:
+                score += 5
+        
+        # LoS ratio score (25 points)
+        if 'los_nlos_analysis' in evaluation_results:
+            los_ratio = evaluation_results['los_nlos_analysis'].get('los_power_ratio', 0)
+            if los_ratio > 0.7:
+                score += 25
+            elif los_ratio > 0.5:
+                score += 15
+            else:
+                score += 5
+        
+        # Coherence bandwidth score (25 points)
+        if 'frequency' in evaluation_results:
+            coherence_bw = evaluation_results['frequency'].get('coherence_bandwidth_MHz', 0)
+            if coherence_bw > 100:
+                score += 25
+            elif coherence_bw > 50:
+                score += 15
+            else:
+                score += 5
+        
+        # Data completeness score (25 points)
+        if 'data_quality' in evaluation_results:
+            completeness = evaluation_results['data_quality'].get('data_completeness', 0)
+            if completeness >= 0.95:
+                score += 25
+            elif completeness >= 0.8:
+                score += 15
+            else:
+                score += 5
+        
+        return min(score, 100)  # Cap at 100
+
     def plot_geometric_analysis(self, save_path=None):
         """
         Visualize geometric relationships in LoS calculation
