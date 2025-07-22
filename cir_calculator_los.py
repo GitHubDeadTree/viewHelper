@@ -737,17 +737,16 @@ class CIRCalculatorWithLoS(CIRCalculator):
 
     def plot_cir_results(self, save_path=None):
         """
-        Create comprehensive visualization of CIR results with LoS/NLoS separation
+        Create comprehensive visualization of CIR results
+
+        Args:
+            save_path (str): Path to save the plots (optional)
         """
         if self.cir_discrete is None or self.time_axis is None:
             print("CIR not calculated yet. Running calculation...")
             self.calculate_cir_discrete()
 
-        # Ensure geometric data is calculated
-        if self.los_geometric_data is None:
-            self.calculate_los_geometric_data()
-
-        print("Creating LoS/NLoS separated visualizations...")
+        print("Creating visualizations...")
 
         # Set up the plotting style
         plt.style.use('seaborn-v0_8')
@@ -756,143 +755,139 @@ class CIRCalculatorWithLoS(CIRCalculator):
         # Create figure with subplots
         fig = plt.figure(figsize=(16, 12))
 
-        # Calculate powers for visualization
-        los_powers = self.calculate_los_powers_formula() if self.los_paths is not None else np.array([])
-        
-        # Calculate NLoS powers separately
-        nlos_powers = np.array([])
-        if self.nlos_paths is not None and len(self.nlos_paths) > 0:
-            original_path_data = self.path_data
-            self.path_data = self.nlos_paths
-            nlos_powers = super().calculate_path_powers()
-            self.path_data = original_path_data
-
-        # 1. CIR Impulse Response (linear scale) with LoS/NLoS separation
+        # 1. CIR Impulse Response (linear scale)
         ax1 = plt.subplot(3, 2, 1)
-        time_ns = self.time_axis * 1e9
-        plt.plot(time_ns, self.cir_discrete, 'b-', linewidth=1.5, alpha=0.8, label='Combined CIR')
-        
-        # Highlight LoS component if available
-        if len(los_powers) > 0 and len(self.los_delays) > 0:
-            los_time_ns = self.los_delays * 1e9
-            plt.scatter(los_time_ns, los_powers, color='red', s=30, alpha=0.7, label='LoS Components', zorder=5)
-        
+        time_ns = self.time_axis * 1e9  # Convert to nanoseconds
+        plt.plot(time_ns, self.cir_discrete, 'b-', linewidth=1.5, alpha=0.8)
         plt.xlabel('Time Delay (ns)')
         plt.ylabel('Received Power (W)')
-        plt.title('Channel Impulse Response - LoS/NLoS Combined')
-        plt.legend()
+        plt.title('Channel Impulse Response (CIR) - Linear Scale')
         plt.grid(True, alpha=0.3)
+        # Add subplot number
         ax1.text(0.02, 0.02, '(a)', transform=ax1.transAxes, fontsize=14, fontweight='bold',
                 bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
 
         # 2. CIR Impulse Response (log scale)
         ax2 = plt.subplot(3, 2, 2)
+        # Only plot non-zero values for log scale
         nonzero_mask = self.cir_discrete > 0
         if np.any(nonzero_mask):
             plt.semilogy(time_ns[nonzero_mask], self.cir_discrete[nonzero_mask],
-                        'b.-', linewidth=1.5, markersize=3, alpha=0.8, label='Combined CIR')
-        
-        # Add LoS components in log scale
-        if len(los_powers) > 0 and len(self.los_delays) > 0:
-            los_nonzero = los_powers > 0
-            if np.any(los_nonzero):
-                plt.semilogy(self.los_delays[los_nonzero] * 1e9, los_powers[los_nonzero],
-                           'ro', markersize=6, alpha=0.8, label='LoS Components')
-        
+                        'r.-', linewidth=1.5, markersize=3, alpha=0.8)
         plt.xlabel('Time Delay (ns)')
         plt.ylabel('Received Power (W) [Log Scale]')
-        plt.title('Channel Impulse Response - Log Scale')
-        plt.legend()
+        plt.title('Channel Impulse Response (CIR) - Log Scale')
         plt.grid(True, alpha=0.3)
+        # Add subplot number
         ax2.text(0.02, 0.02, '(b)', transform=ax2.transAxes, fontsize=14, fontweight='bold',
                 bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
 
-        # 3. Path Length Distribution - LoS vs NLoS
+        # 3. Path Length Distribution
         ax3 = plt.subplot(3, 2, 3)
-        if self.los_paths is not None and len(self.los_paths) > 0:
-            plt.hist(self.los_distances, bins=30, alpha=0.7, color='red', label='LoS Paths', density=True)
-        if self.nlos_paths is not None and len(self.nlos_paths) > 0:
-            plt.hist(self.nlos_paths['PathLength_m'], bins=30, alpha=0.7, color='blue', label='NLoS Paths', density=True)
-        
+        plt.hist(self.path_data['PathLength_m'], bins=50, alpha=0.7, color='green')
         plt.xlabel('Path Length (m)')
-        plt.ylabel('Probability Density')
-        plt.title('Path Length Distribution - LoS vs NLoS')
-        plt.legend()
+        plt.ylabel('Number of Paths')
+        plt.title('Distribution of Path Lengths')
         plt.grid(True, alpha=0.3)
+        # Add subplot number
         ax3.text(0.02, 0.02, '(c)', transform=ax3.transAxes, fontsize=14, fontweight='bold',
                 bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
 
-        # 4. Power vs Path Length - Formula vs Tracing
+        # 4. Power vs Path Length
         ax4 = plt.subplot(3, 2, 4)
-        if len(los_powers) > 0:
-            plt.scatter(self.los_distances, los_powers, alpha=0.8, s=30, c='red', 
-                       label='LoS (Formula)', marker='o')
-        if len(nlos_powers) > 0 and self.nlos_paths is not None:
-            plt.scatter(self.nlos_paths['PathLength_m'], nlos_powers, alpha=0.6, s=20, 
-                       c=self.nlos_paths['ReflectionCount'], cmap='viridis', label='NLoS (Tracing)')
-            plt.colorbar(label='Reflection Count')
-        
+        received_powers = self.calculate_path_powers()
+        plt.scatter(self.path_data['PathLength_m'], received_powers,
+                   alpha=0.6, s=20, c=self.path_data['ReflectionCount'],
+                   cmap='viridis')
         plt.xlabel('Path Length (m)')
         plt.ylabel('Received Power (W)')
-        plt.title('Power vs Path Length - LoS Formula vs NLoS Tracing')
+        plt.title('Received Power vs Path Length')
+        plt.colorbar(label='Reflection Count')
         plt.yscale('log')
-        plt.legend()
         plt.grid(True, alpha=0.3)
+        # Add subplot number
         ax4.text(0.02, 0.02, '(d)', transform=ax4.transAxes, fontsize=14, fontweight='bold',
                 bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
 
-        # 5. Angle Analysis - LoS Theoretical vs NLoS Actual
+        # 5. Angle Analysis - Using 2D histogram for better visualization
         ax5 = plt.subplot(3, 2, 5)
-        
-        # Plot LoS angles (from geometric calculation)
-        if self.los_geometric_data is not None:
-            los_emission_deg = self.los_geometric_data['emission_angles_deg']
-            los_reception_deg = self.los_geometric_data['reception_angles_deg']
-            plt.scatter(los_emission_deg, los_reception_deg, alpha=0.8, s=50, c='red', 
-                       label='LoS (Theoretical)', marker='o')
-        
-        # Plot NLoS angles (from CSV data)
-        if self.nlos_paths is not None and len(self.nlos_paths) > 0:
-            nlos_emission_deg = np.degrees(self.nlos_paths['EmissionAngle_rad'])
-            nlos_reception_deg = np.degrees(self.nlos_paths['ReceptionAngle_rad'])
-            plt.scatter(nlos_emission_deg, nlos_reception_deg, alpha=0.3, s=10, c='blue', 
-                       label='NLoS (Traced)', marker='.')
-        
-        plt.xlabel('Emission Angle (degrees)')
-        plt.ylabel('Reception Angle (degrees)')
-        plt.title('Angle Analysis - LoS Theoretical vs NLoS Traced')
-        plt.legend()
-        plt.grid(True, alpha=0.3)
+        emission_deg = np.degrees(self.path_data['EmissionAngle_rad'])
+        reception_deg = np.degrees(self.path_data['ReceptionAngle_rad'])
+
+        # Create 2D histogram with power weighting
+        try:
+            # Use power-weighted 2D histogram
+            hist, xedges, yedges = np.histogram2d(emission_deg, reception_deg,
+                                                bins=[50, 50], weights=received_powers)
+
+            # Mask zero values to avoid log issues
+            hist_masked = np.ma.masked_where(hist <= 0, hist)
+
+            # Create meshgrid for plotting
+            X, Y = np.meshgrid(xedges[:-1], yedges[:-1])
+
+            # Use log scale for better visualization of power distribution
+            im = plt.pcolormesh(X, Y, hist_masked.T, cmap='hot',
+                              norm=matplotlib.colors.LogNorm(vmin=hist_masked.min(),
+                                                            vmax=hist_masked.max()))
+
+            plt.xlabel('Emission Angle (degrees)')
+            plt.ylabel('Reception Angle (degrees)')
+            plt.title('Emission vs Reception Angles (Power-Weighted)')
+            plt.colorbar(im, label='Received Power (W)')
+            plt.grid(True, alpha=0.3)
+
+        except (ValueError, RuntimeError) as e:
+            # Fallback to improved scatter plot if histogram fails
+            print(f"Warning: Using fallback scatter plot due to: {e}")
+
+            # Use log-scaled colors and smaller, more transparent points
+            nonzero_mask = received_powers > 0
+            if np.any(nonzero_mask):
+                scatter = plt.scatter(emission_deg[nonzero_mask], reception_deg[nonzero_mask],
+                                    alpha=0.3, s=5, c=received_powers[nonzero_mask],
+                                    cmap='hot', norm=matplotlib.colors.LogNorm())
+                plt.colorbar(scatter, label='Received Power (W)')
+            else:
+                # If no valid powers, use simple scatter
+                plt.scatter(emission_deg, reception_deg, alpha=0.5, s=5, c='blue')
+
+            plt.xlabel('Emission Angle (degrees)')
+            plt.ylabel('Reception Angle (degrees)')
+            plt.title('Emission vs Reception Angles')
+            plt.grid(True, alpha=0.3)
+
+        # Add subplot number
         ax5.text(0.02, 0.02, '(e)', transform=ax5.transAxes, fontsize=14, fontweight='bold',
                 bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
 
-        # 6. LoS vs NLoS Statistics Comparison
+        # 6. Reflection Analysis
         ax6 = plt.subplot(3, 2, 6)
-        analysis = self.analyze_los_nlos_contribution()
-        
-        categories = ['Path Count', 'Total Power (W)', 'Mean Power (W)']
-        los_values = [analysis['los_paths_count'], analysis['los_total_power_W'], analysis['los_mean_power_W']]
-        nlos_values = [analysis['nlos_paths_count'], analysis['nlos_total_power_W'], analysis['nlos_mean_power_W']]
-        
-        x_pos = np.arange(len(categories))
-        width = 0.35
-        
-        # Use log scale for power values
-        los_values_log = [los_values[0], np.log10(los_values[1]) if los_values[1] > 0 else -12, 
-                         np.log10(los_values[2]) if los_values[2] > 0 else -12]
-        nlos_values_log = [nlos_values[0], np.log10(nlos_values[1]) if nlos_values[1] > 0 else -12, 
-                          np.log10(nlos_values[2]) if nlos_values[2] > 0 else -12]
-        
-        bars1 = ax6.bar(x_pos - width/2, los_values_log, width, label='LoS', alpha=0.7, color='red')
-        bars2 = ax6.bar(x_pos + width/2, nlos_values_log, width, label='NLoS', alpha=0.7, color='blue')
-        
-        ax6.set_xlabel('Metrics')
-        ax6.set_ylabel('Value (Power in log10(W))')
-        ax6.set_title('LoS vs NLoS Statistics Comparison')
+        reflection_counts = self.path_data['ReflectionCount'].values
+        reflection_stats = []
+        for ref_count in sorted(set(reflection_counts)):
+            mask = reflection_counts == ref_count
+            total_power = received_powers[mask].sum()
+            reflection_stats.append((ref_count, len(received_powers[mask]), total_power))
+
+        ref_counts, path_nums, total_powers = zip(*reflection_stats)
+        x_pos = np.arange(len(ref_counts))
+
+        bar1 = plt.bar(x_pos - 0.2, path_nums, 0.4, label='Number of Paths', alpha=0.7)
+        ax6_twin = ax6.twinx()
+        bar2 = ax6_twin.bar(x_pos + 0.2, total_powers, 0.4, label='Total Power (W)',
+                           alpha=0.7, color='orange')
+
+        ax6.set_xlabel('Number of Reflections')
+        ax6.set_ylabel('Number of Paths')
+        ax6_twin.set_ylabel('Total Received Power (W)')
+        ax6.set_title('Path Statistics by Reflection Count')
         ax6.set_xticks(x_pos)
-        ax6.set_xticklabels(categories)
-        ax6.legend()
-        ax6.grid(True, alpha=0.3)
+        ax6.set_xticklabels(ref_counts)
+        ax6.legend(loc='upper left')
+        ax6_twin.legend(loc='upper right')
+        plt.grid(True, alpha=0.3)
+        # Add subplot number
         ax6.text(0.02, 0.02, '(f)', transform=ax6.transAxes, fontsize=14, fontweight='bold',
                 bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
 
@@ -901,7 +896,7 @@ class CIRCalculatorWithLoS(CIRCalculator):
         # Save the plot if path is provided
         if save_path:
             plt.savefig(save_path, dpi=300, bbox_inches='tight')
-            print(f"LoS/NLoS CIR plots saved to: {save_path}")
+            print(f"Plot saved to: {save_path}")
 
         plt.show()
 
@@ -1484,158 +1479,196 @@ MIXED MODE BENEFITS:
 
         plt.show()
 
-    def evaluate_cir_comprehensive(self):
+    def comprehensive_cir_evaluation(self, time_resolution=1e-9):
         """
-        Perform comprehensive CIR evaluation with LoS enhancements
-        
+        Perform comprehensive CIR evaluation
+
+        Args:
+            time_resolution (float): Time resolution for CIR calculation
+
         Returns:
-            dict: Comprehensive evaluation results
+            dict: Dictionary containing all evaluation results
         """
-        print("🔬 Performing comprehensive CIR evaluation...")
-        
-        # Ensure CIR is calculated
+        print("=== Performing Comprehensive CIR Evaluation ===")
+
+        results = {}
+
+        try:
+            # 1. Data quality validation (use pre-computed stats)
+            results['data_quality'] = self.validation_stats
+
+            # 2. Temporal characteristics evaluation
+            results['temporal'] = self.evaluate_cir_temporal(time_resolution)
+
+            # 3. Multipath component analysis
+            results['multipath'] = self.analyze_multipath_components()
+
+            # 4. Angular distribution evaluation
+            results['angular'] = self.evaluate_angular_distribution()
+
+            # 5. Frequency domain analysis
+            coherence_bw_hz = self.calculate_coherence_bandwidth(time_resolution)
+            results['frequency'] = {
+                'coherence_bandwidth_Hz': coherence_bw_hz,
+                'coherence_bandwidth_MHz': coherence_bw_hz / 1e6,
+                'time_resolution_ns': time_resolution * 1e9
+            }
+
+            # 6. Link budget analysis
+            results['link_budget'] = self.evaluate_link_budget()
+
+            # 7. Overall quality score
+            results['quality_score'] = self.calculate_quality_score(results)
+
+            # 8. Summary statistics
+            valid_paths = results['data_quality']['valid_paths'] if 'data_quality' in results else len(self.path_data)
+            results['summary'] = {
+                'evaluation_timestamp': pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
+                'total_paths_collected': len(self.path_data),
+                'valid_paths_used': valid_paths,
+                'invalid_paths_excluded': len(self.path_data) - valid_paths,
+                'data_quality_percentage': (valid_paths / len(self.path_data) * 100) if len(self.path_data) > 0 else 0,
+                'cir_time_bins': len(self.cir_discrete) if self.cir_discrete is not None else 0,
+                'evaluation_success': True,
+                'validation_applied': True
+            }
+
+        except Exception as e:
+            print(f"Error during comprehensive evaluation: {e}")
+            results['error'] = str(e)
+            results['summary'] = {
+                'evaluation_timestamp': pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
+                'evaluation_success': False,
+                'error_message': str(e)
+            }
+
+        return results
+
+    def save_cir_data(self, output_path):
+        """
+        Save CIR data to CSV file
+
+        Args:
+            output_path (str): Path to save the CIR data
+        """
         if self.cir_discrete is None:
             self.calculate_cir_discrete()
-        
-        # Initialize results dictionary
-        evaluation_results = {
-            'timestamp': pd.Timestamp.now().strftime('%Y-%m-%d %H:%M:%S'),
-            'total_paths': len(self.path_data) if self.path_data is not None else 0
-        }
-        
+
+        # Create DataFrame with CIR data
+        cir_df = pd.DataFrame({
+            'Time_ns': self.time_axis * 1e9,
+            'CIR_Power_W': self.cir_discrete
+        })
+
+        # Add metadata as comments
+        with open(output_path, 'w') as f:
+            f.write("# CIR (Channel Impulse Response) Data\n")
+            f.write(f"# Calculated from: {Path(self.csv_file_path).name}\n")
+            f.write(f"# Time resolution: {(self.time_axis[1] - self.time_axis[0]) * 1e9:.2f} ns\n")
+            f.write(f"# Total time span: {self.time_axis[-1] * 1e9:.2f} ns\n")
+
+            # Add channel statistics
+            stats = self.calculate_channel_statistics()
+            f.write("# Channel Statistics:\n")
+            for key, value in stats.items():
+                f.write(f"# {key}: {value:.6e}\n")
+            f.write("#\n")
+
+        # Append the data
+        cir_df.to_csv(output_path, mode='a', index=False)
+        print(f"CIR data saved to: {output_path}")
+
+    def save_evaluation_results(self, evaluation_results, output_path):
+        """
+        Save comprehensive evaluation results to JSON file
+
+        Args:
+            evaluation_results (dict): Evaluation results dictionary
+            output_path (str): Path to save the JSON file
+        """
         try:
-            # 1. Temporal characteristics evaluation
-            print("   Evaluating temporal characteristics...")
-            temporal_results = self.evaluate_cir_temporal()
-            evaluation_results['temporal'] = temporal_results
-            
+            # Convert numpy arrays to lists for JSON serialization
+            json_results = {}
+            for key, value in evaluation_results.items():
+                if isinstance(value, dict):
+                    json_results[key] = {}
+                    for sub_key, sub_value in value.items():
+                        if isinstance(sub_value, np.ndarray):
+                            json_results[key][sub_key] = sub_value.tolist()
+                        elif isinstance(sub_value, (np.integer, np.floating)):
+                            json_results[key][sub_key] = float(sub_value)
+                        else:
+                            json_results[key][sub_key] = sub_value
+                elif isinstance(value, np.ndarray):
+                    json_results[key] = value.tolist()
+                elif isinstance(value, (np.integer, np.floating)):
+                    json_results[key] = float(value)
+                else:
+                    json_results[key] = value
+
+            with open(output_path, 'w', encoding='utf-8') as f:
+                json.dump(json_results, f, indent=2, ensure_ascii=False)
+
+            print(f"Evaluation results saved to: {output_path}")
+
         except Exception as e:
-            print(f"   Warning: Temporal evaluation failed: {e}")
-            evaluation_results['temporal'] = {}
-        
-        try:
-            # 2. Angular distribution evaluation
-            print("   Evaluating angular distribution...")
-            angular_results = self.evaluate_angular_distribution()
-            evaluation_results['angular'] = angular_results
-            
-        except Exception as e:
-            print(f"   Warning: Angular evaluation failed: {e}")
-            evaluation_results['angular'] = {}
-        
-        try:
-            # 3. Link budget evaluation
-            print("   Evaluating link budget...")
-            link_budget_results = self.evaluate_link_budget()
-            evaluation_results['link_budget'] = link_budget_results
-            
-        except Exception as e:
-            print(f"   Warning: Link budget evaluation failed: {e}")
-            evaluation_results['link_budget'] = {}
-        
-        # 4. LoS/NLoS specific analysis
-        print("   Analyzing LoS/NLoS contributions...")
-        los_nlos_analysis = self.analyze_los_nlos_contribution()
-        evaluation_results['los_nlos_analysis'] = los_nlos_analysis
-        
-        # 5. Data quality assessment
-        print("   Assessing data quality...")
-        data_quality = {
-            'total_paths': evaluation_results['total_paths'],
-            'valid_paths': evaluation_results['total_paths'],  # All loaded paths are valid
-            'los_paths': los_nlos_analysis['los_paths_count'],
-            'nlos_paths': los_nlos_analysis['nlos_paths_count'],
-            'data_completeness': 1.0 if evaluation_results['total_paths'] > 0 else 0.0
-        }
-        evaluation_results['data_quality'] = data_quality
-        
-        # 6. Frequency domain analysis (simplified)
-        print("   Analyzing frequency characteristics...")
-        try:
-            if self.cir_discrete is not None and len(self.cir_discrete) > 0:
-                # Calculate basic frequency characteristics
-                time_resolution_ns = (self.time_axis[1] - self.time_axis[0]) * 1e9 if len(self.time_axis) > 1 else 1.0
-                
-                # Estimate coherence bandwidth (simplified)
-                rms_delay = temporal_results.get('rms_delay_spread_ns', 0) * 1e-9
-                coherence_bandwidth_hz = 1 / (2 * np.pi * rms_delay) if rms_delay > 0 else 1e6
-                coherence_bandwidth_mhz = coherence_bandwidth_hz / 1e6
-                
-                frequency_results = {
-                    'time_resolution_ns': time_resolution_ns,
-                    'coherence_bandwidth_MHz': coherence_bandwidth_mhz,
-                    'frequency_analysis_available': True
-                }
-            else:
-                frequency_results = {
-                    'time_resolution_ns': 1.0,
-                    'coherence_bandwidth_MHz': 0.0,
-                    'frequency_analysis_available': False
-                }
-            
-            evaluation_results['frequency'] = frequency_results
-            
-        except Exception as e:
-            print(f"   Warning: Frequency analysis failed: {e}")
-            evaluation_results['frequency'] = {'frequency_analysis_available': False}
-        
-        # 7. Multipath analysis
-        print("   Analyzing multipath characteristics...")
-        try:
-            if self.path_data is not None:
-                reflection_counts = self.path_data['ReflectionCount'].values
-                unique_reflections = sorted(set(reflection_counts))
-                
-                bounce_groups = {}
-                total_power = los_nlos_analysis['los_total_power_W'] + los_nlos_analysis['nlos_total_power_W']
-                
-                for ref_count in unique_reflections:
-                    mask = reflection_counts == ref_count
-                    count = np.sum(mask)
-                    
-                    if ref_count == 0:  # LoS paths
-                        power = los_nlos_analysis['los_total_power_W']
-                    else:  # NLoS paths - estimate from total
-                        power = los_nlos_analysis['nlos_total_power_W'] * count / los_nlos_analysis['nlos_paths_count'] if los_nlos_analysis['nlos_paths_count'] > 0 else 0
-                    
-                    power_ratio = power / total_power if total_power > 0 else 0
-                    
-                    bounce_groups[ref_count] = {
-                        'count': count,
-                        'power_W': power,
-                        'power_ratio': power_ratio
-                    }
-                
-                multipath_results = {
-                    'bounce_groups': bounce_groups,
-                    'max_reflections': max(unique_reflections) if unique_reflections else 0,
-                    'multipath_available': True
-                }
-            else:
-                multipath_results = {'multipath_available': False}
-            
-            evaluation_results['multipath'] = multipath_results
-            
-        except Exception as e:
-            print(f"   Warning: Multipath analysis failed: {e}")
-            evaluation_results['multipath'] = {'multipath_available': False}
-        
-        # 8. Calculate overall quality score
-        print("   Calculating quality score...")
-        quality_score = self._calculate_quality_score(evaluation_results)
-        evaluation_results['quality_score'] = quality_score
-        
-        # 9. Summary information
-        evaluation_results['summary'] = {
-            'total_paths_evaluated': evaluation_results['total_paths'],
-            'cir_time_bins': len(self.cir_discrete) if self.cir_discrete is not None else 0,
-            'evaluation_timestamp': evaluation_results['timestamp'],
-            'los_formula_active': los_nlos_analysis['los_paths_count'] > 0,
-            'mixed_mode_active': los_nlos_analysis['nlos_paths_count'] > 0
-        }
-        
-        print(f"✅ Comprehensive evaluation complete (Quality Score: {quality_score}/100)")
-        return evaluation_results
+            print(f"Error saving evaluation results: {e}")
+
+    def print_evaluation_summary(self, evaluation_results):
+        """
+        Print a summary of the evaluation results
+
+        Args:
+            evaluation_results (dict): Evaluation results dictionary
+        """
+        print("\n" + "="*60)
+        print("COMPREHENSIVE CIR EVALUATION SUMMARY")
+        print("="*60)
+
+        # Overall quality score
+        quality_score = evaluation_results.get('quality_score', 0)
+        print(f"Overall Quality Score: {quality_score}/100")
+
+        if quality_score >= 80:
+            print("Quality Rating: EXCELLENT ⭐⭐⭐⭐⭐")
+        elif quality_score >= 60:
+            print("Quality Rating: GOOD ⭐⭐⭐⭐")
+        elif quality_score >= 40:
+            print("Quality Rating: FAIR ⭐⭐⭐")
+        else:
+            print("Quality Rating: POOR ⭐⭐")
+
+        # Data quality
+        if 'data_quality' in evaluation_results:
+            dq = evaluation_results['data_quality']
+            print(f"\nData Quality:")
+            print(f"  Total paths: {dq.get('total_paths', 0):,}")
+            print(f"  Valid paths: {dq.get('valid_paths', 0):,}")
+            print(f"  Data quality: {dq.get('valid_percentage', 0):.1f}%")
+
+        # Temporal characteristics
+        if 'temporal' in evaluation_results:
+            temp = evaluation_results['temporal']
+            print(f"\nTemporal Characteristics:")
+            print(f"  RMS delay spread: {temp.get('rms_delay_spread_ns', 0):.3f} ns")
+            print(f"  Mean delay: {temp.get('mean_delay_ns', 0):.3f} ns")
+            print(f"  Max delay: {temp.get('max_delay_ns', 0):.3f} ns")
+
+        # Link budget
+        if 'link_budget' in evaluation_results:
+            lb = evaluation_results['link_budget']
+            print(f"\nLink Budget:")
+            print(f"  Total received power: {lb.get('total_received_power_W', 0):.2e} W")
+            print(f"  DC channel gain: {lb.get('dc_channel_gain', 0):.2e}")
+            print(f"  Path loss: {lb.get('path_loss_db', 0):.1f} dB")
+
+        # Frequency domain
+        if 'frequency' in evaluation_results:
+            freq = evaluation_results['frequency']
+            print(f"\nFrequency Domain:")
+            print(f"  Coherence bandwidth: {freq.get('coherence_bandwidth_MHz', 0):.1f} MHz")
+
+        print("="*60)
     
     def _calculate_quality_score(self, evaluation_results):
         """
@@ -1797,79 +1830,111 @@ MIXED MODE BENEFITS:
 
 def main():
     """
-    Main function to demonstrate the enhanced LoS formula calculation with visualization
+    Main function for CIR Calculator with LoS Formula
+    Follows the same structure as the original CIR Calculator
     """
-    print("🚀 Enhanced CIR Calculator with LoS Formula - Demo")
+    print("🚀 CIR Calculator with LoS Formula")
     print("="*60)
 
-    # Configuration
-    csv_file = "CIRData_20250722_202059.csv"
-    led_power = 1.0  # 1W total LED power
+    # Get current directory and find CSV files
+    current_dir = Path.cwd()
+    csv_files = list(current_dir.glob("*.csv"))
+    
+    if not csv_files:
+        print("❌ No CSV files found in current directory")
+        return
 
-    try:
-        # Initialize calculator
-        print(f"📂 Loading data from: {csv_file}")
-        calculator = CIRCalculatorWithLoS(csv_file, led_power)
+    print(f"Found {len(csv_files)} CSV file(s):")
+    for csv_file in csv_files:
+        print(f"  - {csv_file.name}")
 
-        # Load and process data
-        calculator.load_data()
+    # Get LED power configuration
+    led_power_W = 1.0  # Default 1W total LED power
+    print(f"\nUsing LED total power: {led_power_W} W")
 
-        # Perform analysis
-        print("\n🔬 Performing comprehensive analysis...")
+    # Process each CSV file
+    for csv_file in csv_files:
+        print(f"\n{'='*60}")
+        print(f"Processing: {csv_file}")
+        print(f"{'='*60}")
 
-        # Calculate CIR with mixed mode
-        calculator.calculate_cir_discrete()
+        # Create output directory based on CSV filename
+        output_dir = current_dir / f"results_{csv_file.stem}"
+        output_dir.mkdir(exist_ok=True)
+        print(f"Output directory: {output_dir}")
 
-        # Analyze LoS vs NLoS contributions
-        analysis = calculator.analyze_los_nlos_contribution()
+        try:
+            # Initialize calculator with LED power for normalization
+            calculator = CIRCalculatorWithLoS(str(csv_file), led_total_power_W=led_power_W)
 
-        # Calculate channel statistics
-        stats = calculator.calculate_channel_statistics()
+            # Load data
+            calculator.load_data()
 
-        print("\n📊 Channel Statistics:")
-        for key, value in stats.items():
-            if isinstance(value, float):
-                print(f"   {key}: {value:.3e}")
-            else:
-                print(f"   {key}: {value}")
+            # Calculate CIR with 1ns resolution
+            print("\nCalculating CIR with 1ns resolution...")
+            time_axis, cir_discrete = calculator.calculate_cir_discrete(time_resolution=1e-9)
 
-        # Create comprehensive evaluation
-        print("\n📈 Creating comprehensive evaluation...")
-        evaluation_results = calculator.evaluate_cir_comprehensive()
+            # Perform comprehensive CIR evaluation
+            print("\n" + "="*50)
+            print("STARTING COMPREHENSIVE CIR EVALUATION")
+            print("="*50)
 
-        # Generate all visualizations
-        print("\n🎨 Generating enhanced visualizations...")
-        
-        # 1. Enhanced CIR Results with LoS/NLoS separation
-        calculator.plot_cir_results(save_path="enhanced_cir_results.png")
-        
-        # 2. Enhanced evaluation results with LoS analysis
-        calculator.plot_evaluation_results(evaluation_results, save_path="enhanced_evaluation_results.png")
-        
-        # 3. LoS vs NLoS comparison
-        calculator.plot_los_nlos_comparison(save_path="los_nlos_comparison.png")
-        
-        # 4. LoS formula validation
-        calculator.plot_los_formula_validation(save_path="los_formula_validation.png")
-        
-        # 5. Geometric analysis
-        calculator.plot_geometric_analysis(save_path="geometric_analysis.png")
+            evaluation_results = calculator.comprehensive_cir_evaluation(time_resolution=1e-9)
 
-        print("\n✅ Enhanced analysis complete with all visualizations!")
-        print("📁 Generated visualization files:")
-        print("   • enhanced_cir_results.png")
-        print("   • enhanced_evaluation_results.png") 
-        print("   • los_nlos_comparison.png")
-        print("   • los_formula_validation.png")
-        print("   • geometric_analysis.png")
+            # Display evaluation summary
+            calculator.print_evaluation_summary(evaluation_results)
 
-    except FileNotFoundError:
-        print(f"❌ Error: CSV file '{csv_file}' not found")
-        print("Please ensure the data file exists in the current directory")
-    except Exception as e:
-        print(f"❌ Error during analysis: {e}")
-        import traceback
-        traceback.print_exc()
+            # Display basic channel statistics (for backward compatibility)
+            print("\n=== Basic Channel Statistics ===")
+            stats = calculator.calculate_channel_statistics()
+            for key, value in stats.items():
+                if 'ns' in key:
+                    print(f"{key}: {value:.3f}")
+                else:
+                    print(f"{key}: {value:.6e}")
+
+            # Create visualizations (save to output directory)
+            print("\nGenerating visualizations...")
+            plot_filename = output_dir / f"{csv_file.stem}_CIR_Analysis.png"
+            calculator.plot_cir_results(save_path=str(plot_filename))
+
+            # Save CIR data (save to output directory)
+            print("\nSaving CIR data...")
+            cir_filename = output_dir / f"{csv_file.stem}_CIR_Results.csv"
+            calculator.save_cir_data(str(cir_filename))
+
+            # Save evaluation results (save to output directory)
+            print("\nSaving evaluation results...")
+            eval_filename = output_dir / f"{csv_file.stem}_Evaluation_Results.json"
+            calculator.save_evaluation_results(evaluation_results, str(eval_filename))
+
+            # Create evaluation plots (save to output directory)
+            print("\nGenerating evaluation plots...")
+            eval_plot_filename = output_dir / f"{csv_file.stem}_Evaluation_Plots.png"
+            calculator.plot_evaluation_results(evaluation_results, save_path=str(eval_plot_filename))
+
+            print(f"\n✅ Processing complete for {csv_file.name}")
+            print(f"📁 Results saved in: {output_dir}")
+
+        except FileNotFoundError:
+            print(f"❌ Error: CSV file '{csv_file}' not found")
+        except Exception as e:
+            print(f"❌ Error processing {csv_file.name}: {e}")
+            import traceback
+            traceback.print_exc()
+            continue
+
+    # Summary
+    print(f"\n{'='*60}")
+    print("PROCESSING COMPLETE")
+    print(f"{'='*60}")
+    print("Results saved in directories:")
+    for csv_file in csv_files:
+        output_dir = current_dir / f"results_{csv_file.stem}"
+        if output_dir.exists():
+            print(f"  - results_{csv_file.stem}/")
+
+    print("\n✅ All files processed successfully!")
 
 
 if __name__ == "__main__":
