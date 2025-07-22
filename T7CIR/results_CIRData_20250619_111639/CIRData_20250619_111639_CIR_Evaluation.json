@@ -1,0 +1,162 @@
+{
+  "data_quality": {
+    "total_paths": 230898,
+    "valid_paths": 230898,
+    "valid_percentage": 100.0,
+    "invalid_distances": 0,
+    "invalid_emission_angles": 0,
+    "invalid_reception_angles": 0,
+    "invalid_reflectivity": 0,
+    "invalid_reflection_counts": 0,
+    "distance_range": [
+      0.101379,
+      40.96875
+    ],
+    "emission_angle_range_deg": [
+      0.4056541189526229,
+      85.94366926962348
+    ],
+    "reception_angle_range_deg": [
+      0.07402614713090236,
+      89.99872076888236
+    ],
+    "reflectance_range": [
+      3.1e-05,
+      0.875
+    ],
+    "reflection_count_range": [
+      0,
+      7
+    ]
+  },
+  "temporal": {
+    "mean_delay_ns": 6.401816663528656,
+    "rms_delay_spread_ns": 9.265001196143045,
+    "max_delay_spread_ns": 34.0,
+    "los_power_W": 4.188458638291124e-12,
+    "los_ratio": 0.24567049886566306,
+    "total_power_W": 1.704909078473214e-11,
+    "non_zero_bins": 136
+  },
+  "multipath": {
+    "bounce_groups": {
+      "0": {
+        "count": 80,
+        "total_power_W": 5.130265312630676e-14,
+        "mean_delay_ns": 15.879720166666667,
+        "std_delay_ns": 0.05569528859712165,
+        "power_ratio": 0.0030091137277683745,
+        "min_delay_ns": 15.781250000000002,
+        "max_delay_ns": 15.989583333333334
+      },
+      "1": {
+        "count": 8447,
+        "total_power_W": 1.4445534381039964e-11,
+        "mean_delay_ns": 14.006321234757902,
+        "std_delay_ns": 10.00569578346476,
+        "power_ratio": 0.8472906012076773,
+        "min_delay_ns": 0.34647666666666666,
+        "max_delay_ns": 61.40624999999999
+      },
+      "2": {
+        "count": 13035,
+        "total_power_W": 1.3341580235311123e-12,
+        "mean_delay_ns": 24.698856681754254,
+        "std_delay_ns": 14.324245641356752,
+        "power_ratio": 0.07825391045051401,
+        "min_delay_ns": 0.34444333333333327,
+        "max_delay_ns": 86.25
+      },
+      "3": {
+        "count": 15266,
+        "total_power_W": 1.6151657674965168e-13,
+        "mean_delay_ns": 33.88424279138827,
+        "std_delay_ns": 17.503904355841907,
+        "power_ratio": 0.009473618199880405,
+        "min_delay_ns": 0.33813333333333334,
+        "max_delay_ns": 110.10416666666666
+      },
+      "4": {
+        "count": 190746,
+        "total_power_W": 1.0510587527136309e-12,
+        "mean_delay_ns": 47.089627637189416,
+        "std_delay_ns": 19.681323556700047,
+        "power_ratio": 0.061648962163711324,
+        "min_delay_ns": 0.33793,
+        "max_delay_ns": 136.5625
+      },
+      "5": {
+        "count": 3240,
+        "total_power_W": 5.47623327823651e-15,
+        "mean_delay_ns": 35.4400903436214,
+        "std_delay_ns": 19.619828709474817,
+        "power_ratio": 0.00032120383118263443,
+        "min_delay_ns": 0.5753566666666666,
+        "max_delay_ns": 123.33333333333333
+      },
+      "6": {
+        "count": 83,
+        "total_power_W": 4.409598573815075e-17,
+        "mean_delay_ns": 31.58460016064257,
+        "std_delay_ns": 18.64051735372028,
+        "power_ratio": 2.5864127474551164e-06,
+        "min_delay_ns": 1.3395166666666667,
+        "max_delay_ns": 98.22916666666667
+      },
+      "7": {
+        "count": 1,
+        "total_power_W": 6.830749452268528e-20,
+        "mean_delay_ns": 24.6875,
+        "std_delay_ns": 0.0,
+        "power_ratio": 4.0065183173202565e-09,
+        "min_delay_ns": 24.6875,
+        "max_delay_ns": 24.6875
+      }
+    },
+    "total_reflections": 8,
+    "max_reflections": 7,
+    "dominant_reflection_order": 1
+  },
+  "angular": {
+    "emission_angle_spread_deg": 14.043824005061339,
+    "reception_angle_spread_deg": 21.159947208391763,
+    "mean_emission_angle_deg": 32.3801640079329,
+    "mean_reception_angle_deg": 39.02073765058554,
+    "lambertian_correlation": 0.015862224165294925,
+    "lambertian_order": 3.485,
+    "emission_angle_range_deg": [
+      0.4056541189526229,
+      85.94366926962348
+    ],
+    "reception_angle_range_deg": [
+      0.07402614713090236,
+      89.99872076888236
+    ]
+  },
+  "frequency": {
+    "coherence_bandwidth_Hz": 24390243.902439024,
+    "coherence_bandwidth_MHz": 24.390243902439025,
+    "time_resolution_ns": 1.0
+  },
+  "link_budget": {
+    "total_received_power_W": 1.7049090784732137e-11,
+    "total_emitted_power_W": 292.63696600000003,
+    "path_loss_db": 132.34627962133666,
+    "path_loss_linear": 5.826020894684965e-14,
+    "estimated_snr_db": 13.147008822250667,
+    "estimated_noise_power_W": 8.260385983971161e-13,
+    "estimated_channel_capacity_Mbps": 443.5600677976951,
+    "bandwidth_hz": 100000000.0
+  },
+  "quality_score": 40,
+  "summary": {
+    "evaluation_timestamp": "2025-06-19 11:19:26",
+    "total_paths_collected": 230898,
+    "valid_paths_used": 230898,
+    "invalid_paths_excluded": 0,
+    "data_quality_percentage": 100.0,
+    "cir_time_bins": 164,
+    "evaluation_success": true,
+    "validation_applied": true
+  }
+}
