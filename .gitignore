@@ -1,3 +1,5 @@
 *.csv
 *.png
-*.md 
+*.md
+*.txt
+*.json
