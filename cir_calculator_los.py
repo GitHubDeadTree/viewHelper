@@ -28,6 +28,7 @@ import warnings
 import json
 import os
 from typing import Dict, List, Tuple, Optional, Union
+import datetime
 
 # Import the original CIR Calculator
 from cir_calculator import CIRCalculator
@@ -341,14 +342,16 @@ class CIRCalculatorWithLoS(CIRCalculator):
         print(f"                      Y[{self.pd_positions[:, 1].min():.3f}, {self.pd_positions[:, 1].max():.3f}]")
         print(f"                      Z[{self.pd_positions[:, 2].min():.3f}, {self.pd_positions[:, 2].max():.3f}]")
 
-    def calculate_los_powers_formula(self) -> np.ndarray:
+    def calculate_los_powers_formula(self, debug=True) -> np.ndarray:
         """
         Calculate LoS path powers using theoretical formulas
         Enhanced to also store geometric data for visualization
-
         Returns:
             np.ndarray: Array of LoS received powers
         """
+        if self.los_powers is not None and len(self.los_powers) > 0:
+            return self.los_powers
+
         if self.los_paths is None or len(self.los_paths) == 0:
             print("❌ No LoS paths available for formula calculation")
             self.los_powers = np.array([])  # Ensure los_powers is set to empty array
@@ -361,10 +364,23 @@ class CIRCalculatorWithLoS(CIRCalculator):
 
         print("🧮 Calculating LoS powers using theoretical formulas...")
 
+        # 调试日志文件
+        debug_file = None
+        if debug:
+            debug_time = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            debug_filename = f"los_debug_{debug_time}.txt"
+            try:
+                debug_file = open(debug_filename, "w", encoding="utf-8")
+                debug_file.write("LED_ID,LED_Pos,LED_Normal,PD_Pos,PD_Normal,Distance,cos_phi,phi_deg,cos_psi,psi_deg,FOV_deg,H_los,LED_Power,Power_from_LED,Total_PD_Power\n")
+            except Exception as e:
+                debug_file = None
+
         # Get system parameters
         light_sources = self.light_source_manager.get_light_sources()
         if not light_sources:
             print("❌ No light sources configured")
+            if debug_file:
+                debug_file.close()
             return np.array([])
 
         # Extract static parameters from CSV
@@ -384,25 +400,45 @@ class CIRCalculatorWithLoS(CIRCalculator):
         # Calculate power for each LoS path and store geometric data
         for i, (pd_pos, pd_normal) in enumerate(zip(self.pd_positions, self.pd_normals)):
             total_power_for_pd = 0.0
-
-            # Sum contributions from all light sources
+            debug_line = ""
             for led in light_sources:
+                led_id = led.get('id', 'unknown')
                 led_pos = np.array(led['position'])
                 led_normal = np.array(led['normal_vector'])
                 led_power = led['power_W']
                 lambertian_order = led['lambertian_order']
 
                 # Calculate LoS channel gain
-                H_los = self._calculate_los_channel_gain(
-                    led_pos, led_normal, pd_pos, pd_normal,
-                    A_receiver, FOV_receiver_rad, T_s, g_optical, lambertian_order
-                )
-
-                # Calculate received power from this LED
+                distance_vector = pd_pos - led_pos
+                distance = np.linalg.norm(distance_vector)
+                direction_unit = distance_vector / distance if distance > 1e-10 else np.zeros_like(distance_vector)
+                cos_phi = float(np.dot(led_normal, direction_unit))
+                cos_phi = float(np.clip(cos_phi, -1.0, 1.0))
+                phi = float(np.arccos(cos_phi))
+                cos_psi = float(np.dot(-pd_normal, direction_unit))
+                cos_psi = float(np.clip(cos_psi, -1.0, 1.0))
+                psi = float(np.arccos(cos_psi))
+                FOV_deg = float(np.degrees(FOV_receiver_rad))
+                phi_deg = float(np.degrees(phi))
+                psi_deg = float(np.degrees(psi))
+                H_los = 0.0
+                if psi <= FOV_receiver_rad and cos_phi > 0 and cos_psi > 0:
+                    lambertian_pattern = np.power(cos_phi, lambertian_order)
+                    distance_attenuation = 1.0 / (distance ** 2)
+                    H_los = ((lambertian_order + 1) * A_receiver / (2 * np.pi)) * \
+                            lambertian_pattern * distance_attenuation * T_s * g_optical * cos_psi
                 power_from_led = led_power * H_los
                 total_power_for_pd += power_from_led
-
+                debug_line += f"{led_id},{led_pos.tolist()},{led_normal.tolist()},{pd_pos.tolist()},{pd_normal.tolist()},{distance:.6e},{cos_phi:.6f},{phi_deg:.2f},{cos_psi:.6f},{psi_deg:.2f},{FOV_deg:.2f},{H_los:.6e},{led_power:.6e},{power_from_led:.6e},{total_power_for_pd:.6e}\n"
             los_powers.append(total_power_for_pd)
+            if debug_file:
+                try:
+                    debug_file.write(debug_line)
+                except Exception:
+                    pass
+        if debug_file:
+            debug_file.close()
+            print(f"[LOS DEBUG] Written to {debug_filename}")
 
         self.los_powers = np.array(los_powers)
 
@@ -417,68 +453,6 @@ class CIRCalculatorWithLoS(CIRCalculator):
             print(f"   Average LoS power: {self.los_powers.mean():.2e} W")
 
         return self.los_powers
-
-    def _calculate_los_channel_gain(self, led_pos: np.ndarray, led_normal: np.ndarray,
-                                   pd_pos: np.ndarray, pd_normal: np.ndarray,
-                                   A_receiver: float, FOV_receiver_rad: float,
-                                   T_s: float, g_optical: float, lambertian_order: float) -> float:
-        """
-        Calculate LoS channel gain using theoretical formula
-
-        Args:
-            led_pos: LED position [x, y, z]
-            led_normal: LED normal vector [nx, ny, nz]
-            pd_pos: PD position [x, y, z]
-            pd_normal: PD normal vector [nx, ny, nz]
-            A_receiver: Receiver area (m²)
-            FOV_receiver_rad: Receiver field of view (radians)
-            T_s: Optical filter transmission
-            g_optical: Optical concentration gain
-            lambertian_order: Lambertian order m
-
-        Returns:
-            float: LoS channel gain H_LoS
-        """
-        # 1. Calculate distance and direction vector
-        distance_vector = pd_pos - led_pos
-        distance = np.linalg.norm(distance_vector)
-
-        if distance <= 1e-10:  # Avoid division by zero
-            return 0.0
-
-        direction_unit = distance_vector / distance
-
-        # 2. Calculate emission angle φ (angle between LED normal and direction)
-        cos_phi = np.dot(led_normal, direction_unit)
-        cos_phi = np.clip(cos_phi, -1.0, 1.0)  # Ensure valid range
-        phi = np.arccos(cos_phi)
-
-        # 3. Calculate reception angle ψ (angle between PD normal and -direction)
-        cos_psi = np.dot(-pd_normal, direction_unit)
-        cos_psi = np.clip(cos_psi, -1.0, 1.0)  # Ensure valid range
-        psi = np.arccos(cos_psi)
-
-        # 4. Check field of view constraint
-        if psi > FOV_receiver_rad:
-            return 0.0  # Outside FOV
-
-        # 5. Calculate LoS channel gain
-        # H_LoS = (m+1)*A_PD/(2π*d²) * cos^m(φ) * T_s(ψ) * g(ψ) * cos(ψ)
-
-        if cos_phi <= 0 or cos_psi <= 0:  # Behind the LED or PD
-            return 0.0
-
-        # Lambertian pattern: cos^m(φ)
-        lambertian_pattern = np.power(cos_phi, lambertian_order)
-
-        # Distance attenuation: 1/d²
-        distance_attenuation = 1.0 / (distance ** 2)
-
-        # LoS channel gain
-        H_los = ((lambertian_order + 1) * A_receiver / (2 * np.pi)) * \
-                lambertian_pattern * distance_attenuation * T_s * g_optical * cos_psi
-
-        return H_los
 
     def calculate_los_delays(self) -> np.ndarray:
         """
@@ -839,10 +813,16 @@ class CIRCalculatorWithLoS(CIRCalculator):
         # 4. Power vs Path Length
         ax4 = plt.subplot(3, 2, 4)
         received_powers = self.calculate_path_powers()
-        plt.scatter(self.path_data['PathLength_m'], received_powers,
-                   alpha=0.6, s=20, c=self.path_data['ReflectionCount'],
-                   cmap='viridis')
-        plt.xlabel('Path Length (m)')
+        if hasattr(self.path_data, 'columns') and 'PathLength_m' in self.path_data.columns:
+            plt.scatter(self.path_data['PathLength_m'], received_powers,
+                       alpha=0.6, s=20, c=self.path_data['ReflectionCount'],
+                       cmap='viridis')
+            plt.xlabel('Path Length (m)')
+        else:
+            plt.scatter(range(len(received_powers)), received_powers,
+                       alpha=0.6, s=20, c=self.path_data['ReflectionCount'],
+                       cmap='viridis')
+            plt.xlabel('Index')
         plt.ylabel('Received Power (W)')
         plt.title('Received Power vs Path Length')
         plt.colorbar(label='Reflection Count')
@@ -908,10 +888,16 @@ class CIRCalculatorWithLoS(CIRCalculator):
         ax6 = plt.subplot(3, 2, 6)
         reflection_counts = self.path_data['ReflectionCount'].values
         reflection_stats = []
-        for ref_count in sorted(set(reflection_counts)):
+        unique_ref_counts = sorted(set(reflection_counts))
+        for ref_count in unique_ref_counts:
             mask = reflection_counts == ref_count
-            total_power = received_powers[mask].sum()
-            reflection_stats.append((ref_count, len(received_powers[mask]), total_power))
+            if ref_count == 0 and self.los_powers is not None and len(self.los_powers) > 0:
+                total_power = self.los_powers.sum()
+                path_num = len(self.los_powers)
+            else:
+                total_power = received_powers[mask].sum()
+                path_num = len(received_powers[mask])
+            reflection_stats.append((ref_count, path_num, total_power))
 
         ref_counts, path_nums, total_powers = zip(*reflection_stats)
         x_pos = np.arange(len(ref_counts))
@@ -1605,6 +1591,19 @@ MIXED MODE BENEFITS:
             'CIR_Power_W': self.cir_discrete
         })
 
+        # --- 新增：LOS功率和时延输出 ---
+        los_power_col = np.zeros_like(self.cir_discrete)
+        los_delay_col = np.zeros_like(self.cir_discrete)
+        if self.los_powers is not None and self.los_delays is not None and len(self.los_powers) == len(self.los_delays):
+            for los_power, los_delay in zip(self.los_powers, self.los_delays):
+                bin_index = int(los_delay / (self.time_axis[1] - self.time_axis[0])) if len(self.time_axis) > 1 else 0
+                if 0 <= bin_index < len(los_power_col):
+                    los_power_col[bin_index] += los_power
+                    los_delay_col[bin_index] = los_delay * 1e9  # 单位ns
+        cir_df['LOS_Power_W'] = los_power_col
+        cir_df['LOS_Delay_ns'] = los_delay_col
+        # --- END ---
+
         # Add metadata as comments
         with open(output_path, 'w') as f:
             f.write("# CIR (Channel Impulse Response) Data\n")
@@ -1871,6 +1870,64 @@ MIXED MODE BENEFITS:
             print(f"Geometric analysis plots saved to: {save_path}")
 
         plt.show()
+
+    def calculate_cir_discrete(self, time_resolution=1e-9, max_delay_factor=1.2):
+        """
+        Calculate discrete CIR by binning paths into time slots, including LOS peaks
+        Args:
+            time_resolution (float): Time resolution in seconds (default: 1ns)
+            max_delay_factor (float): Factor to extend max delay for visualization
+        Returns:
+            tuple: (time_axis, cir_discrete)
+        """
+        print(f"Calculating discrete CIR with {time_resolution*1e9:.1f}ns resolution (LOS included)...")
+
+        # Calculate path powers and delays (NLOS+LOS)
+        received_powers = self.calculate_path_powers()
+        delays = self.calculate_path_delays()
+
+        # Check if we have any valid data
+        if len(received_powers) == 0 or len(delays) == 0:
+            print("Warning: No valid paths found for CIR calculation")
+            self.time_axis = np.array([0])
+            self.cir_discrete = np.array([0])
+            return self.time_axis, self.cir_discrete
+
+        # Create time axis
+        max_delay = delays.max() * max_delay_factor
+        num_bins = int(max_delay / time_resolution) + 1
+        self.time_axis = np.arange(num_bins) * time_resolution
+
+        # Initialize CIR array
+        self.cir_discrete = np.zeros(num_bins)
+
+        # Bin the NLOS+LOS paths into time slots (default, for backward compatibility)
+        paths_binned = 0
+        for i, (power, delay) in enumerate(zip(received_powers, delays)):
+            bin_index = int(delay / time_resolution)
+            if 0 <= bin_index < num_bins:
+                self.cir_discrete[bin_index] += power
+                paths_binned += 1
+
+        # --- LOS峰值累加 ---
+        # 直接用LOS公式结果，按时延累加到CIR主曲线
+        if self.los_powers is not None and self.los_delays is not None:
+            for los_power, los_delay in zip(self.los_powers, self.los_delays):
+                if los_power <= 0:
+                    continue
+                bin_index = int(los_delay / time_resolution)
+                if 0 <= bin_index < num_bins:
+                    self.cir_discrete[bin_index] += los_power
+        # --- END ---
+
+        print(f"CIR calculation complete (LOS included):")
+        print(f"  - Time resolution: {time_resolution*1e9:.1f} ns")
+        print(f"  - Max delay: {max_delay*1e9:.1f} ns")
+        print(f"  - Time bins: {num_bins}")
+        print(f"  - Paths binned: {paths_binned}/{len(received_powers)}")
+        print(f"  - Total power: {self.cir_discrete.sum():.2e} W")
+
+        return self.time_axis, self.cir_discrete
 
 
 def main():
