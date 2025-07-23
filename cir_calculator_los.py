@@ -764,10 +764,19 @@ class CIRCalculatorWithLoS(CIRCalculator):
         # Create figure with subplots
         fig = plt.figure(figsize=(16, 12))
 
-        # 1. CIR Impulse Response (linear scale)
+        # 1. CIR Impulse Response (linear scale) with LoS components highlighted
         ax1 = plt.subplot(3, 2, 1)
         time_ns = self.time_axis * 1e9  # Convert to nanoseconds
-        plt.plot(time_ns, self.cir_discrete, 'b-', linewidth=1.5, alpha=0.8)
+        plt.plot(time_ns, self.cir_discrete, 'b-', linewidth=1.5, alpha=0.8, label='Combined CIR')
+        
+        # Highlight LoS components if available
+        if (self.los_powers is not None and self.los_delays is not None and 
+            len(self.los_powers) > 0 and len(self.los_delays) > 0):
+            los_time_ns = self.los_delays * 1e9
+            plt.scatter(los_time_ns, self.los_powers, color='red', s=50, alpha=0.9, 
+                       label=f'LoS Components ({len(self.los_powers)})', zorder=5, marker='^')
+            plt.legend()
+            
         plt.xlabel('Time Delay (ns)')
         plt.ylabel('Received Power (W)')
         plt.title('Channel Impulse Response (CIR) - Linear Scale')
@@ -776,13 +785,25 @@ class CIRCalculatorWithLoS(CIRCalculator):
         ax1.text(0.02, 0.02, '(a)', transform=ax1.transAxes, fontsize=14, fontweight='bold',
                 bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
 
-        # 2. CIR Impulse Response (log scale)
+        # 2. CIR Impulse Response (log scale) with LoS components highlighted
         ax2 = plt.subplot(3, 2, 2)
         # Only plot non-zero values for log scale
         nonzero_mask = self.cir_discrete > 0
         if np.any(nonzero_mask):
             plt.semilogy(time_ns[nonzero_mask], self.cir_discrete[nonzero_mask],
-                        'r.-', linewidth=1.5, markersize=3, alpha=0.8)
+                        'r.-', linewidth=1.5, markersize=3, alpha=0.8, label='Combined CIR')
+        
+        # Highlight LoS components in log scale
+        if (self.los_powers is not None and self.los_delays is not None and 
+            len(self.los_powers) > 0 and len(self.los_delays) > 0):
+            los_nonzero = self.los_powers > 0
+            if np.any(los_nonzero):
+                los_time_ns = self.los_delays[los_nonzero] * 1e9
+                los_powers_nonzero = self.los_powers[los_nonzero]
+                plt.semilogy(los_time_ns, los_powers_nonzero, 'ro', markersize=8, alpha=0.9,
+                           label=f'LoS Components ({np.sum(los_nonzero)})', zorder=5)
+                plt.legend()
+                
         plt.xlabel('Time Delay (ns)')
         plt.ylabel('Received Power (W) [Log Scale]')
         plt.title('Channel Impulse Response (CIR) - Log Scale')
@@ -791,12 +812,25 @@ class CIRCalculatorWithLoS(CIRCalculator):
         ax2.text(0.02, 0.02, '(b)', transform=ax2.transAxes, fontsize=14, fontweight='bold',
                 bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
 
-        # 3. Path Length Distribution
+        # 3. Path Length Distribution with LoS/NLoS separation
         ax3 = plt.subplot(3, 2, 3)
-        plt.hist(self.path_data['PathLength_m'], bins=50, alpha=0.7, color='green')
+        
+        # Plot NLoS path lengths
+        if self.nlos_paths is not None and len(self.nlos_paths) > 0:
+            plt.hist(self.nlos_paths['PathLength_m'], bins=50, alpha=0.7, color='blue', 
+                    label=f'NLoS Paths ({len(self.nlos_paths)})')
+        
+        # Plot LoS path lengths (calculated distances)
+        if (self.los_geometric_data is not None and self.los_powers is not None and 
+            len(self.los_powers) > 0):
+            distances = self.los_geometric_data['distances_m']
+            plt.hist(distances, bins=30, alpha=0.8, color='red', 
+                    label=f'LoS Paths ({len(distances)})')
+        
         plt.xlabel('Path Length (m)')
         plt.ylabel('Number of Paths')
-        plt.title('Distribution of Path Lengths')
+        plt.title('Distribution of Path Lengths (LoS vs NLoS)')
+        plt.legend()
         plt.grid(True, alpha=0.3)
         # Add subplot number
         ax3.text(0.02, 0.02, '(c)', transform=ax3.transAxes, fontsize=14, fontweight='bold',
