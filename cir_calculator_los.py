@@ -351,11 +351,13 @@ class CIRCalculatorWithLoS(CIRCalculator):
         """
         if self.los_paths is None or len(self.los_paths) == 0:
             print("❌ No LoS paths available for formula calculation")
-            return np.array([])
+            self.los_powers = np.array([])  # Ensure los_powers is set to empty array
+            return self.los_powers
 
         if self.pd_positions is None or self.pd_normals is None:
             print("❌ PD parameters not calculated")
-            return np.array([])
+            self.los_powers = np.array([])  # Ensure los_powers is set to empty array
+            return self.los_powers
 
         print("🧮 Calculating LoS powers using theoretical formulas...")
 
@@ -487,14 +489,16 @@ class CIRCalculatorWithLoS(CIRCalculator):
         """
         if self.pd_positions is None:
             print("❌ PD positions not available for delay calculation")
-            return np.array([])
+            self.los_delays = np.array([])  # Ensure los_delays is set to empty array
+            return self.los_delays
 
         print("🧮 Calculating LoS delays...")
 
         light_sources = self.light_source_manager.get_light_sources()
         if not light_sources:
             print("❌ No light sources configured")
-            return np.array([])
+            self.los_delays = np.array([])  # Ensure los_delays is set to empty array
+            return self.los_delays
 
         los_delays = []
 
@@ -622,9 +626,14 @@ class CIRCalculatorWithLoS(CIRCalculator):
         # LoS analysis
         if self.los_paths is not None and len(self.los_paths) > 0:
             los_powers = self.calculate_los_powers_formula()
-            results['los_paths_count'] = len(los_powers)
-            results['los_total_power_W'] = los_powers.sum()
-            results['los_mean_power_W'] = los_powers.mean() if len(los_powers) > 0 else 0.0
+            if los_powers is not None and len(los_powers) > 0:
+                results['los_paths_count'] = len(los_powers)
+                results['los_total_power_W'] = los_powers.sum()
+                results['los_mean_power_W'] = los_powers.mean()
+            else:
+                results['los_paths_count'] = 0
+                results['los_total_power_W'] = 0.0
+                results['los_mean_power_W'] = 0.0
 
         # NLoS analysis
         if self.nlos_paths is not None and len(self.nlos_paths) > 0:
@@ -1002,7 +1011,8 @@ class CIRCalculatorWithLoS(CIRCalculator):
 
         # 3. LoS Formula Validation (Second Row Left)
         ax3 = plt.subplot(4, 4, (5, 6))
-        if self.los_geometric_data is not None and len(self.los_powers) > 0:
+        if (self.los_geometric_data is not None and self.los_powers is not None and 
+            len(self.los_powers) > 0):
             # Plot power vs distance for LoS validation
             distances = self.los_geometric_data['distances_m']
             theoretical_power = 1.0 / (distances ** 2)  # Theoretical 1/d² law
@@ -1057,8 +1067,9 @@ class CIRCalculatorWithLoS(CIRCalculator):
             time_ns = self.time_axis * 1e9
             ax5.plot(time_ns, self.cir_discrete, 'b-', linewidth=1.5, alpha=0.8, label='Combined CIR')
 
-            # Highlight LoS components
-            if len(self.los_powers) > 0 and len(self.los_delays) > 0:
+            # Highlight LoS components (with null safety check)
+            if (self.los_powers is not None and self.los_delays is not None and 
+                len(self.los_powers) > 0 and len(self.los_delays) > 0):
                 los_time_ns = self.los_delays * 1e9
                 ax5.scatter(los_time_ns, self.los_powers, color='red', s=50, 
                            label='LoS Components', zorder=5)
@@ -1354,7 +1365,7 @@ MIXED MODE BENEFITS:
         if self.los_geometric_data is None:
             self.calculate_los_geometric_data()
 
-        if len(self.los_powers) == 0:
+        if self.los_powers is None or len(self.los_powers) == 0:
             print("❌ No LoS powers calculated for validation")
             return
 
