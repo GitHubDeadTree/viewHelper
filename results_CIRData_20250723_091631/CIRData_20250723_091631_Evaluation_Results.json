@@ -1,0 +1,28 @@
+{
+  "data_quality": {
+    "total_paths": 3179,
+    "valid_paths": 3179,
+    "valid_percentage": 100.0,
+    "invalid_distances": 0.0,
+    "invalid_emission_angles": 0.0,
+    "invalid_reception_angles": 0.0,
+    "invalid_reflectivity": 0.0,
+    "invalid_reflection_counts": 0.0,
+    "distance_range": [
+      0.127395,
+      65.75
+    ],
+    "emission_angle_range_deg": [
+      9.847712103811023,
+      77.26599427924911
+    ],
+    "reception_angle_range_deg": [
+      0.0,
+      89.73006085874553
+    ],
+    "reflectance_range": [
+      0.000488,
+      1.0
+    ],
+    "reflection_count_range": [
+      

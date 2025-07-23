@@ -312,35 +312,47 @@ class CIRCalculatorWithLoS(CIRCalculator):
 
     def calculate_pd_parameters(self):
         """
-        Calculate PD positions and normal vectors from path data
+        Calculate PD position and normal vector from a single representative LoS path
         """
         if self.los_paths is None or len(self.los_paths) == 0:
             print("❌ No LoS paths available for PD parameter calculation")
             return
 
-        print("🧮 Calculating PD parameters...")
+        print("🧮 Calculating PD parameters from representative LoS path...")
 
-        # Extract PD positions (BasePosition)
-        self.pd_positions = self.los_paths[['BasePosition_X', 'BasePosition_Y', 'BasePosition_Z']].values
+        # Extract PD position from the first LoS path (representative)
+        first_los_path = self.los_paths.iloc[0]
+        self.pd_position = np.array([
+            first_los_path['BasePosition_X'],
+            first_los_path['BasePosition_Y'],
+            first_los_path['BasePosition_Z']
+        ])
 
-        # Calculate PD normal vectors (Vertex1 to Vertex2)
-        vertex1 = self.los_paths[['Vertex1_X', 'Vertex1_Y', 'Vertex1_Z']].values
-        vertex2 = self.los_paths[['Vertex2_X', 'Vertex2_Y', 'Vertex2_Z']].values
+        # Calculate PD normal vector from the first LoS path (Vertex1 to Vertex2)
+        vertex1 = np.array([
+            first_los_path['Vertex1_X'],
+            first_los_path['Vertex1_Y'],
+            first_los_path['Vertex1_Z']
+        ])
+        vertex2 = np.array([
+            first_los_path['Vertex2_X'],
+            first_los_path['Vertex2_Y'],
+            first_los_path['Vertex2_Z']
+        ])
 
-        # Calculate direction vectors
-        direction_vectors = vertex2 - vertex1
+        # Calculate direction vector
+        direction_vector = vertex2 - vertex1
 
-        # Normalize to get unit normal vectors
-        norms = np.linalg.norm(direction_vectors, axis=1)
-        valid_norms = norms > 1e-10  # Avoid division by zero
+        # Normalize to get unit normal vector
+        norm = np.linalg.norm(direction_vector)
+        if norm > 1e-10:
+            self.pd_normal = direction_vector / norm
+        else:
+            self.pd_normal = np.array([0.0, 0.0, 1.0])  # Default normal
 
-        self.pd_normals = np.zeros_like(direction_vectors)
-        self.pd_normals[valid_norms] = direction_vectors[valid_norms] / norms[valid_norms, np.newaxis]
-
-        print(f"✅ Calculated parameters for {len(self.pd_positions)} PD positions")
-        print(f"   PD position range: X[{self.pd_positions[:, 0].min():.3f}, {self.pd_positions[:, 0].max():.3f}]")
-        print(f"                      Y[{self.pd_positions[:, 1].min():.3f}, {self.pd_positions[:, 1].max():.3f}]")
-        print(f"                      Z[{self.pd_positions[:, 2].min():.3f}, {self.pd_positions[:, 2].max():.3f}]")
+        print(f"✅ Calculated parameters for representative PD:")
+        print(f"   PD position: [{self.pd_position[0]:.3f}, {self.pd_position[1]:.3f}, {self.pd_position[2]:.3f}]")
+        print(f"   PD normal: [{self.pd_normal[0]:.3f}, {self.pd_normal[1]:.3f}, {self.pd_normal[2]:.3f}]")
 
     def calculate_los_powers_formula(self, debug=True) -> np.ndarray:
         """
@@ -357,7 +369,7 @@ class CIRCalculatorWithLoS(CIRCalculator):
             self.los_powers = np.array([])  # Ensure los_powers is set to empty array
             return self.los_powers
 
-        if self.pd_positions is None or self.pd_normals is None:
+        if not hasattr(self, 'pd_position') or not hasattr(self, 'pd_normal'):
             print("❌ PD parameters not calculated")
             self.los_powers = np.array([])  # Ensure los_powers is set to empty array
             return self.los_powers
@@ -385,7 +397,8 @@ class CIRCalculatorWithLoS(CIRCalculator):
 
         # Extract static parameters from CSV
         A_receiver = self.static_params.get('A_receiver_area_m2', 4.938271e-10)
-        FOV_receiver_rad = self.static_params.get('FOV_receiver_rad', 0.661)
+        # Set PD FOV to 180 degrees (π radians) for maximum coverage
+        FOV_receiver_rad = np.pi  # 180 degrees
         T_s = self.static_params.get('T_s_optical_filter_gain', 1.0)
         g_optical = self.static_params.get('g_optical_concentration', 1.0)
 
@@ -395,52 +408,51 @@ class CIRCalculatorWithLoS(CIRCalculator):
         print(f"   Filter gain: {T_s}")
         print(f"   Optical concentration: {g_optical}")
 
-        los_powers = []
+        # Calculate power for the representative PD position
+        total_power_for_pd = 0.0
+        debug_line = ""
+        
+        for led in light_sources:
+            led_id = led.get('id', 'unknown')
+            led_pos = np.array(led['position'])
+            led_normal = np.array(led['normal_vector'])
+            led_power = led['power_W']
+            lambertian_order = led['lambertian_order']
 
-        # Calculate power for each LoS path and store geometric data
-        for i, (pd_pos, pd_normal) in enumerate(zip(self.pd_positions, self.pd_normals)):
-            total_power_for_pd = 0.0
-            debug_line = ""
-            for led in light_sources:
-                led_id = led.get('id', 'unknown')
-                led_pos = np.array(led['position'])
-                led_normal = np.array(led['normal_vector'])
-                led_power = led['power_W']
-                lambertian_order = led['lambertian_order']
-
-                # Calculate LoS channel gain
-                distance_vector = pd_pos - led_pos
-                distance = np.linalg.norm(distance_vector)
-                direction_unit = distance_vector / distance if distance > 1e-10 else np.zeros_like(distance_vector)
-                cos_phi = float(np.dot(led_normal, direction_unit))
-                cos_phi = float(np.clip(cos_phi, -1.0, 1.0))
-                phi = float(np.arccos(cos_phi))
-                cos_psi = float(np.dot(-pd_normal, direction_unit))
-                cos_psi = float(np.clip(cos_psi, -1.0, 1.0))
-                psi = float(np.arccos(cos_psi))
-                FOV_deg = float(np.degrees(FOV_receiver_rad))
-                phi_deg = float(np.degrees(phi))
-                psi_deg = float(np.degrees(psi))
-                H_los = 0.0
-                if psi <= FOV_receiver_rad and cos_phi > 0 and cos_psi > 0:
-                    lambertian_pattern = np.power(cos_phi, lambertian_order)
-                    distance_attenuation = 1.0 / (distance ** 2)
-                    H_los = ((lambertian_order + 1) * A_receiver / (2 * np.pi)) * \
-                            lambertian_pattern * distance_attenuation * T_s * g_optical * cos_psi
-                power_from_led = led_power * H_los
-                total_power_for_pd += power_from_led
-                debug_line += f"{led_id},{led_pos.tolist()},{led_normal.tolist()},{pd_pos.tolist()},{pd_normal.tolist()},{distance:.6e},{cos_phi:.6f},{phi_deg:.2f},{cos_psi:.6f},{psi_deg:.2f},{FOV_deg:.2f},{H_los:.6e},{led_power:.6e},{power_from_led:.6e},{total_power_for_pd:.6e}\n"
-            los_powers.append(total_power_for_pd)
-            if debug_file:
-                try:
-                    debug_file.write(debug_line)
-                except Exception:
-                    pass
+            # Calculate LoS channel gain
+            distance_vector = self.pd_position - led_pos
+            distance = np.linalg.norm(distance_vector)
+            direction_unit = distance_vector / distance if distance > 1e-10 else np.zeros_like(distance_vector)
+            cos_phi = float(np.dot(led_normal, direction_unit))
+            cos_phi = float(np.clip(cos_phi, -1.0, 1.0))
+            phi = float(np.arccos(cos_phi))
+            cos_psi = float(np.dot(-self.pd_normal, direction_unit))
+            cos_psi = float(np.clip(cos_psi, -1.0, 1.0))
+            psi = float(np.arccos(cos_psi))
+            FOV_deg = float(np.degrees(FOV_receiver_rad))
+            phi_deg = float(np.degrees(phi))
+            psi_deg = float(np.degrees(psi))
+            H_los = 0.0
+            if psi <= FOV_receiver_rad and cos_phi > 0 and cos_psi > 0:
+                lambertian_pattern = np.power(cos_phi, lambertian_order)
+                distance_attenuation = 1.0 / (distance ** 2)
+                H_los = ((lambertian_order + 1) * A_receiver / (2 * np.pi)) * \
+                        lambertian_pattern * distance_attenuation * T_s * g_optical * cos_psi
+            power_from_led = led_power * H_los
+            total_power_for_pd += power_from_led
+            debug_line += f"{led_id},{led_pos.tolist()},{led_normal.tolist()},{self.pd_position.tolist()},{self.pd_normal.tolist()},{distance:.6e},{cos_phi:.6f},{phi_deg:.2f},{cos_psi:.6f},{psi_deg:.2f},{FOV_deg:.2f},{H_los:.6e},{led_power:.6e},{power_from_led:.6e},{total_power_for_pd:.6e}\n"
+        
+        if debug_file:
+            try:
+                debug_file.write(debug_line)
+            except Exception:
+                pass
         if debug_file:
             debug_file.close()
             print(f"[LOS DEBUG] Written to {debug_filename}")
 
-        self.los_powers = np.array(los_powers)
+        # Store the single calculated power value
+        self.los_powers = np.array([total_power_for_pd])
 
         # Calculate geometric data for visualization if not already done
         if self.los_geometric_data is None:
@@ -448,25 +460,24 @@ class CIRCalculatorWithLoS(CIRCalculator):
 
         if len(self.los_powers) > 0:
             print(f"✅ LoS formula calculation complete:")
-            print(f"   Power range: {self.los_powers.min():.2e} to {self.los_powers.max():.2e} W")
+            print(f"   Representative LoS power: {self.los_powers[0]:.2e} W")
             print(f"   Total LoS power: {self.los_powers.sum():.2e} W")
-            print(f"   Average LoS power: {self.los_powers.mean():.2e} W")
 
         return self.los_powers
 
     def calculate_los_delays(self) -> np.ndarray:
         """
-        Calculate LoS path delays using theoretical calculation
+        Calculate LoS path delay using theoretical calculation for representative PD
 
         Returns:
-            np.ndarray: Array of LoS propagation delays
+            np.ndarray: Array containing single LoS propagation delay
         """
-        if self.pd_positions is None:
-            print("❌ PD positions not available for delay calculation")
+        if not hasattr(self, 'pd_position'):
+            print("❌ PD position not available for delay calculation")
             self.los_delays = np.array([])  # Ensure los_delays is set to empty array
             return self.los_delays
 
-        print("🧮 Calculating LoS delays...")
+        print("🧮 Calculating LoS delay for representative PD...")
 
         light_sources = self.light_source_manager.get_light_sources()
         if not light_sources:
@@ -474,26 +485,20 @@ class CIRCalculatorWithLoS(CIRCalculator):
             self.los_delays = np.array([])  # Ensure los_delays is set to empty array
             return self.los_delays
 
-        los_delays = []
+        # Find the minimum delay (closest LED) for the representative PD
+        min_delay = float('inf')
 
-        # For each PD, find the minimum delay (closest LED)
-        for pd_pos in self.pd_positions:
-            min_delay = float('inf')
+        for led in light_sources:
+            led_pos = np.array(led['position'])
+            distance = np.linalg.norm(self.pd_position - led_pos)
+            delay = distance / self.LIGHT_SPEED
+            min_delay = min(min_delay, delay)
 
-            for led in light_sources:
-                led_pos = np.array(led['position'])
-                distance = np.linalg.norm(pd_pos - led_pos)
-                delay = distance / self.LIGHT_SPEED
-                min_delay = min(min_delay, delay)
-
-            los_delays.append(min_delay)
-
-        self.los_delays = np.array(los_delays)
+        self.los_delays = np.array([min_delay])
 
         if len(self.los_delays) > 0:
             print(f"✅ LoS delay calculation complete:")
-            print(f"   Delay range: {self.los_delays.min()*1e9:.2f} to {self.los_delays.max()*1e9:.2f} ns")
-            print(f"   Average delay: {self.los_delays.mean()*1e9:.2f} ns")
+            print(f"   Representative LoS delay: {self.los_delays[0]*1e9:.2f} ns")
 
         return self.los_delays
 
@@ -640,67 +645,57 @@ class CIRCalculatorWithLoS(CIRCalculator):
 
     def calculate_los_geometric_data(self):
         """
-        Calculate geometric data for LoS paths (angles, distances)
+        Calculate geometric data for representative LoS path (angles, distances)
         """
-        if self.pd_positions is None or self.pd_normals is None:
+        if not hasattr(self, 'pd_position') or not hasattr(self, 'pd_normal'):
             print("❌ PD parameters not available for geometric calculation")
             return
 
-        print("🧮 Calculating LoS geometric data...")
+        print("🧮 Calculating LoS geometric data for representative PD...")
 
         light_sources = self.light_source_manager.get_light_sources()
         if not light_sources:
             print("❌ No light sources configured")
             return
 
-        emission_angles = []
-        reception_angles = []
-        distances = []
+        # Find the closest LED for the representative PD (dominant LoS path)
+        min_distance = float('inf')
+        best_emission_angle = 0.0
+        best_reception_angle = 0.0
+        best_distance = 0.0
 
-        # Calculate geometric data for each LoS path
-        for pd_pos, pd_normal in zip(self.pd_positions, self.pd_normals):
-            # Find the closest LED for this PD (dominant LoS path)
-            min_distance = float('inf')
-            best_emission_angle = 0.0
-            best_reception_angle = 0.0
-            best_distance = 0.0
+        for led in light_sources:
+            led_pos = np.array(led['position'])
+            led_normal = np.array(led['normal_vector'])
 
-            for led in light_sources:
-                led_pos = np.array(led['position'])
-                led_normal = np.array(led['normal_vector'])
+            # Calculate distance and direction
+            distance_vector = self.pd_position - led_pos
+            distance = np.linalg.norm(distance_vector)
 
-                # Calculate distance and direction
-                distance_vector = pd_pos - led_pos
-                distance = np.linalg.norm(distance_vector)
+            if distance < min_distance:
+                min_distance = distance
+                best_distance = distance
 
-                if distance < min_distance:
-                    min_distance = distance
-                    best_distance = distance
+                if distance > 1e-10:
+                    direction_unit = distance_vector / distance
 
-                    if distance > 1e-10:
-                        direction_unit = distance_vector / distance
+                    # Calculate emission angle (LED normal vs direction)
+                    cos_phi = np.dot(led_normal, direction_unit)
+                    cos_phi = np.clip(cos_phi, -1.0, 1.0)
+                    emission_angle = np.arccos(cos_phi)
 
-                        # Calculate emission angle (LED normal vs direction)
-                        cos_phi = np.dot(led_normal, direction_unit)
-                        cos_phi = np.clip(cos_phi, -1.0, 1.0)
-                        emission_angle = np.arccos(cos_phi)
+                    # Calculate reception angle (PD normal vs -direction)
+                    cos_psi = np.dot(-self.pd_normal, direction_unit)
+                    cos_psi = np.clip(cos_psi, -1.0, 1.0)
+                    reception_angle = np.arccos(cos_psi)
 
-                        # Calculate reception angle (PD normal vs -direction)
-                        cos_psi = np.dot(-pd_normal, direction_unit)
-                        cos_psi = np.clip(cos_psi, -1.0, 1.0)
-                        reception_angle = np.arccos(cos_psi)
+                    best_emission_angle = emission_angle
+                    best_reception_angle = reception_angle
 
-                        best_emission_angle = emission_angle
-                        best_reception_angle = reception_angle
-
-            emission_angles.append(best_emission_angle)
-            reception_angles.append(best_reception_angle)
-            distances.append(best_distance)
-
-        # Store geometric data
-        self.los_emission_angles = np.array(emission_angles)
-        self.los_reception_angles = np.array(reception_angles)
-        self.los_distances = np.array(distances)
+        # Store geometric data for single representative PD
+        self.los_emission_angles = np.array([best_emission_angle])
+        self.los_reception_angles = np.array([best_reception_angle])
+        self.los_distances = np.array([best_distance])
 
         # Create comprehensive geometric data dictionary
         self.los_geometric_data = {
@@ -709,14 +704,14 @@ class CIRCalculatorWithLoS(CIRCalculator):
             'distances_m': self.los_distances,
             'emission_angles_deg': np.degrees(self.los_emission_angles),
             'reception_angles_deg': np.degrees(self.los_reception_angles),
-            'pd_positions': self.pd_positions,
-            'pd_normals': self.pd_normals
+            'pd_position': self.pd_position,
+            'pd_normal': self.pd_normal
         }
 
-        print(f"✅ LoS geometric data calculated:")
-        print(f"   Emission angles: {np.degrees(self.los_emission_angles).min():.1f}° to {np.degrees(self.los_emission_angles).max():.1f}°")
-        print(f"   Reception angles: {np.degrees(self.los_reception_angles).min():.1f}° to {np.degrees(self.los_reception_angles).max():.1f}°")
-        print(f"   Distances: {self.los_distances.min():.3f} to {self.los_distances.max():.3f} m")
+        print(f"✅ LoS geometric data calculated for representative PD:")
+        print(f"   Emission angle: {np.degrees(self.los_emission_angles[0]):.1f}°")
+        print(f"   Reception angle: {np.degrees(self.los_reception_angles[0]):.1f}°")
+        print(f"   Distance: {self.los_distances[0]:.3f} m")
 
     def plot_cir_results(self, save_path=None):
         """
@@ -810,49 +805,93 @@ class CIRCalculatorWithLoS(CIRCalculator):
         ax3.text(0.02, 0.02, '(c)', transform=ax3.transAxes, fontsize=14, fontweight='bold',
                 bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
 
-        # 4. Power vs Path Length
+        # 4. Power vs Path Length (Separated LoS and NLoS)
         ax4 = plt.subplot(3, 2, 4)
-        received_powers = self.calculate_path_powers()
-        if hasattr(self.path_data, 'columns') and 'PathLength_m' in self.path_data.columns:
-            plt.scatter(self.path_data['PathLength_m'], received_powers,
-                       alpha=0.6, s=20, c=self.path_data['ReflectionCount'],
-                       cmap='viridis')
-            plt.xlabel('Path Length (m)')
-        else:
-            plt.scatter(range(len(received_powers)), received_powers,
-                       alpha=0.6, s=20, c=self.path_data['ReflectionCount'],
-                       cmap='viridis')
-            plt.xlabel('Index')
+        
+        # Plot LoS data if available
+        if (self.los_paths is not None and len(self.los_paths) > 0 and 
+            self.los_powers is not None and len(self.los_powers) > 0):
+            # Use representative LoS path data
+            los_path_length = self.los_paths.iloc[0]['PathLength_m']
+            plt.scatter([los_path_length], self.los_powers,
+                       alpha=0.8, s=100, c='red', marker='^',
+                       label=f'LoS (Representative)', zorder=5)
+        
+        # Plot NLoS data if available
+        if self.nlos_paths is not None and len(self.nlos_paths) > 0:
+            # Calculate NLoS powers separately
+            original_path_data = self.path_data
+            self.path_data = self.nlos_paths
+            nlos_powers = super().calculate_path_powers()
+            self.path_data = original_path_data
+            
+            if len(nlos_powers) > 0:
+                plt.scatter(self.nlos_paths['PathLength_m'], nlos_powers,
+                           alpha=0.6, s=20, c=self.nlos_paths['ReflectionCount'],
+                           cmap='viridis', label='NLoS Paths')
+        
+        plt.xlabel('Path Length (m)')
         plt.ylabel('Received Power (W)')
-        plt.title('Received Power vs Path Length')
-        plt.colorbar(label='Reflection Count')
+        plt.title('Received Power vs Path Length (LoS vs NLoS)')
         plt.yscale('log')
         plt.grid(True, alpha=0.3)
+        plt.legend()
+        
+        # Add colorbar only if NLoS data exists
+        if self.nlos_paths is not None and len(self.nlos_paths) > 0:
+            plt.colorbar(label='Reflection Count')
+        
         # Add subplot number
         ax4.text(0.02, 0.02, '(d)', transform=ax4.transAxes, fontsize=14, fontweight='bold',
                 bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
 
-        # 5. Angle Analysis - Using 2D histogram for better visualization
+        # 5. Angle Analysis - Using separated LoS and NLoS data
         ax5 = plt.subplot(3, 2, 5)
-        emission_deg = np.degrees(self.path_data['EmissionAngle_rad'])
-        reception_deg = np.degrees(self.path_data['ReceptionAngle_rad'])
-
-        # Create 2D histogram with power weighting
-        try:
-            # Use power-weighted 2D histogram
-            hist, xedges, yedges = np.histogram2d(emission_deg, reception_deg,
-                                                bins=[50, 50], weights=received_powers)
-
-            # Mask zero values to avoid log issues
-            hist_masked = np.ma.masked_where(hist <= 0, hist)
-
-            # Create meshgrid for plotting
-            X, Y = np.meshgrid(xedges[:-1], yedges[:-1])
-
-            # Use log scale for better visualization of power distribution
-            im = plt.pcolormesh(X, Y, hist_masked.T, cmap='hot',
-                              norm=matplotlib.colors.LogNorm(vmin=hist_masked.min(),
-                                                            vmax=hist_masked.max()))
+        
+        # Plot LoS angle data if available
+        if (self.los_geometric_data is not None and 
+            'emission_angles_deg' in self.los_geometric_data and
+            'reception_angles_deg' in self.los_geometric_data):
+            los_emission_deg = self.los_geometric_data['emission_angles_deg']
+            los_reception_deg = self.los_geometric_data['reception_angles_deg']
+            plt.scatter(los_emission_deg, los_reception_deg,
+                       s=200, c='red', marker='^', alpha=0.8,
+                       label='LoS (Representative)', zorder=5)
+        
+        # Plot NLoS angle data if available
+        if self.nlos_paths is not None and len(self.nlos_paths) > 0:
+            nlos_emission_deg = np.degrees(self.nlos_paths['EmissionAngle_rad'])
+            nlos_reception_deg = np.degrees(self.nlos_paths['ReceptionAngle_rad'])
+            
+            # Calculate NLoS powers for weighting
+            original_path_data = self.path_data
+            self.path_data = self.nlos_paths
+            nlos_powers = super().calculate_path_powers()
+            self.path_data = original_path_data
+            
+            if len(nlos_powers) > 0:
+                # Create 2D histogram with power weighting for NLoS data
+                try:
+                    hist, xedges, yedges = np.histogram2d(nlos_emission_deg, nlos_reception_deg,
+                                                        bins=[30, 30], weights=nlos_powers)
+                    
+                    # Mask zero values to avoid log issues
+                    hist_masked = np.ma.masked_where(hist <= 0, hist)
+                    
+                    if hist_masked.count() > 0:  # Check if there are non-zero values
+                        # Create meshgrid for plotting
+                        X, Y = np.meshgrid(xedges[:-1], yedges[:-1])
+                        
+                        # Use log scale for better visualization of power distribution
+                        im = plt.pcolormesh(X, Y, hist_masked.T, cmap='viridis', alpha=0.7,
+                                          norm=matplotlib.colors.LogNorm(vmin=hist_masked.min(),
+                                                                        vmax=hist_masked.max()))
+                        plt.colorbar(im, label='NLoS Power Density (W)')
+                except Exception as e:
+                    print(f"Warning: Could not create NLoS angle histogram: {e}")
+                    # Fallback to simple scatter plot
+                    plt.scatter(nlos_emission_deg, nlos_reception_deg,
+                               alpha=0.3, s=10, c='blue', label='NLoS Paths')
 
             plt.xlabel('Emission Angle (degrees)')
             plt.ylabel('Reception Angle (degrees)')
@@ -860,25 +899,12 @@ class CIRCalculatorWithLoS(CIRCalculator):
             plt.colorbar(im, label='Received Power (W)')
             plt.grid(True, alpha=0.3)
 
-        except (ValueError, RuntimeError) as e:
-            # Fallback to improved scatter plot if histogram fails
-            print(f"Warning: Using fallback scatter plot due to: {e}")
-
-            # Use log-scaled colors and smaller, more transparent points
-            nonzero_mask = received_powers > 0
-            if np.any(nonzero_mask):
-                scatter = plt.scatter(emission_deg[nonzero_mask], reception_deg[nonzero_mask],
-                                    alpha=0.3, s=5, c=received_powers[nonzero_mask],
-                                    cmap='hot', norm=matplotlib.colors.LogNorm())
-                plt.colorbar(scatter, label='Received Power (W)')
-            else:
-                # If no valid powers, use simple scatter
-                plt.scatter(emission_deg, reception_deg, alpha=0.5, s=5, c='blue')
-
-            plt.xlabel('Emission Angle (degrees)')
-            plt.ylabel('Reception Angle (degrees)')
-            plt.title('Emission vs Reception Angles')
-            plt.grid(True, alpha=0.3)
+        
+        plt.xlabel('Emission Angle (degrees)')
+        plt.ylabel('Reception Angle (degrees)')
+        plt.title('Emission vs Reception Angles (LoS vs NLoS)')
+        plt.legend()
+        plt.grid(True, alpha=0.3)
 
         # Add subplot number
         ax5.text(0.02, 0.02, '(e)', transform=ax5.transAxes, fontsize=14, fontweight='bold',
@@ -886,18 +912,31 @@ class CIRCalculatorWithLoS(CIRCalculator):
 
         # 6. Reflection Analysis
         ax6 = plt.subplot(3, 2, 6)
-        reflection_counts = self.path_data['ReflectionCount'].values
         reflection_stats = []
-        unique_ref_counts = sorted(set(reflection_counts))
-        for ref_count in unique_ref_counts:
-            mask = reflection_counts == ref_count
-            if ref_count == 0 and self.los_powers is not None and len(self.los_powers) > 0:
-                total_power = self.los_powers.sum()
-                path_num = len(self.los_powers)
-            else:
-                total_power = received_powers[mask].sum()
-                path_num = len(received_powers[mask])
-            reflection_stats.append((ref_count, path_num, total_power))
+        
+        # Handle LoS paths (ReflectionCount = 0)
+        if self.los_paths is not None and len(self.los_paths) > 0:
+            los_count = len(self.los_paths)
+            los_power = self.los_powers.sum() if self.los_powers is not None else 0.0
+            reflection_stats.append((0, los_count, los_power))
+        
+        # Handle NLoS paths (ReflectionCount > 0)
+        if self.nlos_paths is not None and len(self.nlos_paths) > 0:
+            nlos_reflection_counts = self.nlos_paths['ReflectionCount'].values
+            unique_nlos_ref_counts = sorted(set(nlos_reflection_counts))
+            
+            # Calculate NLoS powers
+            original_path_data = self.path_data
+            self.path_data = self.nlos_paths
+            nlos_powers = super().calculate_path_powers()
+            self.path_data = original_path_data
+            
+            for ref_count in unique_nlos_ref_counts:
+                if ref_count > 0:  # Skip LoS (already handled above)
+                    mask = nlos_reflection_counts == ref_count
+                    total_power = nlos_powers[mask].sum() if len(nlos_powers) > 0 else 0.0
+                    path_num = np.sum(mask)
+                    reflection_stats.append((ref_count, path_num, total_power))
 
         ref_counts, path_nums, total_powers = zip(*reflection_stats)
         x_pos = np.arange(len(ref_counts))
@@ -1445,7 +1484,7 @@ MIXED MODE BENEFITS:
         reception_angles_deg = self.los_geometric_data['reception_angles_deg']
         
         # Check FOV constraint
-        FOV_deg = np.degrees(self.static_params.get('FOV_receiver_rad', 0.661))
+        FOV_deg = 180.0  # Fixed 180 degrees FOV
         
         ax3.hist(reception_angles_deg, bins=20, alpha=0.7, color='green', label='Reception Angles')
         ax3.axvline(FOV_deg, color='red', linestyle='--', linewidth=2, label=f'FOV Limit ({FOV_deg:.1f}°)')
@@ -1475,7 +1514,8 @@ MIXED MODE BENEFITS:
                     lambertian_order = led['lambertian_order']
                     
                     A_receiver = self.static_params.get('A_receiver_area_m2', 4.938271e-10)
-                    FOV_receiver_rad = self.static_params.get('FOV_receiver_rad', 0.661)
+                    # Set PD FOV to 180 degrees (π radians) for maximum coverage
+                    FOV_receiver_rad = np.pi  # 180 degrees
                     T_s = self.static_params.get('T_s_optical_filter_gain', 1.0)
                     g_optical = self.static_params.get('g_optical_concentration', 1.0)
                     
