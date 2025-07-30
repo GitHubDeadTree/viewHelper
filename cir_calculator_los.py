@@ -38,6 +38,230 @@ matplotlib.use('Agg')
 warnings.filterwarnings('ignore')
 
 
+class PDManager:
+    """
+    Manager for photodetector configuration and parameters
+    """
+
+    def __init__(self, config_file: str = "pd_config.json"):
+        """
+        Initialize the PD manager
+
+        Args:
+            config_file (str): Path to the PD configuration file
+        """
+        self.config_file = config_file
+        self.config = {
+            "photodetectors": [],
+            "system_parameters": {
+                "refractive_index": 1.0,
+                "environment_factor": 1.0
+            }
+        }
+
+    def load_or_create_config(self) -> Dict:
+        """
+        Load PD configuration from file or create new one with user input
+
+        Returns:
+            Dict: Configuration dictionary
+        """
+        if os.path.exists(self.config_file):
+            print(f"Loading PD configuration from: {self.config_file}")
+            try:
+                with open(self.config_file, 'r', encoding='utf-8') as f:
+                    self.config = json.load(f)
+                print(f"✅ Loaded {len(self.config['photodetectors'])} photodetector(s)")
+                return self.config
+            except (json.JSONDecodeError, KeyError) as e:
+                print(f"❌ Error loading PD config file: {e}")
+                print("Creating new PD configuration...")
+                return self._create_new_config()
+        else:
+            print(f"PD configuration file not found: {self.config_file}")
+            print("Creating new PD configuration...")
+            return self._create_new_config()
+
+    def _create_new_config(self) -> Dict:
+        """
+        Create new PD configuration with user input
+
+        Returns:
+            Dict: New configuration dictionary
+        """
+        print("\n" + "="*60)
+        print("PHOTODETECTOR CONFIGURATION SETUP")
+        print("="*60)
+
+        photodetectors = []
+
+        # Get number of photodetectors
+        while True:
+            try:
+                num_pds = int(input("Enter number of photodetectors [1]: ") or "1")
+                if num_pds > 0:
+                    break
+                else:
+                    print("Number of photodetectors must be positive")
+            except ValueError:
+                print("Please enter a valid integer")
+
+        # Configure each photodetector
+        for i in range(num_pds):
+            print(f"\n--- Configuring Photodetector {i+1} ---")
+
+            # PD ID
+            pd_id = input(f"PD ID [PD_{i+1}]: ") or f"PD_{i+1}"
+
+            # Position
+            print("PD Position (x, y, z) in meters:")
+            while True:
+                try:
+                    pos_input = input("  Position [0.0, 0.0, 0.0]: ") or "0.0, 0.0, 0.0"
+                    position = [float(x.strip()) for x in pos_input.split(',')]
+                    if len(position) == 3:
+                        break
+                    else:
+                        print("  Please enter exactly 3 coordinates")
+                except ValueError:
+                    print("  Please enter valid numbers separated by commas")
+
+            # Normal vector
+            print("PD Normal Vector (nx, ny, nz):")
+            while True:
+                try:
+                    normal_input = input("  Normal [0.0, 0.0, 1.0]: ") or "0.0, 0.0, 1.0"
+                    normal = [float(x.strip()) for x in normal_input.split(',')]
+                    if len(normal) == 3:
+                        # Normalize the vector
+                        norm = np.linalg.norm(normal)
+                        if norm > 0:
+                            normal = [x/norm for x in normal]
+                            break
+                        else:
+                            print("  Normal vector cannot be zero")
+                    else:
+                        print("  Please enter exactly 3 components")
+                except ValueError:
+                    print("  Please enter valid numbers separated by commas")
+
+            # Area
+            while True:
+                try:
+                    area_input = input("PD Area in m² [4.938271e-10]: ") or "4.938271e-10"
+                    area = float(area_input)
+                    if area > 0:
+                        break
+                    else:
+                        print("  Area must be positive")
+                except ValueError:
+                    print("  Please enter a valid number")
+
+            # FOV
+            while True:
+                try:
+                    fov_input = input("FOV in degrees [180.0]: ") or "180.0"
+                    fov = float(fov_input)
+                    if 0 < fov <= 180:
+                        break
+                    else:
+                        print("  FOV must be between 0 and 180 degrees")
+                except ValueError:
+                    print("  Please enter a valid number")
+
+            # Optical filter gain
+            while True:
+                try:
+                    filter_gain_input = input("Optical filter gain [1.0]: ") or "1.0"
+                    filter_gain = float(filter_gain_input)
+                    if filter_gain > 0:
+                        break
+                    else:
+                        print("  Filter gain must be positive")
+                except ValueError:
+                    print("  Please enter a valid number")
+
+            # Optical concentration
+            while True:
+                try:
+                    concentration_input = input("Optical concentration [1.0]: ") or "1.0"
+                    concentration = float(concentration_input)
+                    if concentration > 0:
+                        break
+                    else:
+                        print("  Concentration must be positive")
+                except ValueError:
+                    print("  Please enter a valid number")
+
+            # Responsivity
+            while True:
+                try:
+                    responsivity_input = input("Responsivity A/W [0.4]: ") or "0.4"
+                    responsivity = float(responsivity_input)
+                    if responsivity > 0:
+                        break
+                    else:
+                        print("  Responsivity must be positive")
+                except ValueError:
+                    print("  Please enter a valid number")
+
+            photodetector = {
+                "id": pd_id,
+                "position": position,
+                "normal_vector": normal,
+                "area_m2": area,
+                "fov_deg": fov,
+                "optical_filter_gain": filter_gain,
+                "optical_concentration": concentration,
+                "responsivity_A_per_W": responsivity
+            }
+
+            photodetectors.append(photodetector)
+
+            print(f"✅ Configured {pd_id}: Area={area:.2e} m², Position={position}, FOV={fov}°")
+
+        # System parameters
+        print(f"\n--- System Parameters ---")
+        try:
+            refr_index = float(input("Refractive Index [1.0]: ") or "1.0")
+            env_factor = float(input("Environment Factor [1.0]: ") or "1.0")
+        except ValueError:
+            refr_index = 1.0
+            env_factor = 1.0
+
+        self.config = {
+            "photodetectors": photodetectors,
+            "system_parameters": {
+                "refractive_index": refr_index,
+                "environment_factor": env_factor
+            }
+        }
+
+        # Save configuration
+        self.save_config()
+
+        print(f"\n✅ PD Configuration saved to: {self.config_file}")
+        print("="*60)
+
+        return self.config
+
+    def save_config(self):
+        """Save current PD configuration to file"""
+        try:
+            with open(self.config_file, 'w', encoding='utf-8') as f:
+                json.dump(self.config, f, indent=2, ensure_ascii=False)
+        except Exception as e:
+            print(f"❌ Error saving PD configuration: {e}")
+
+    def get_photodetectors(self) -> List[Dict]:
+        """Get list of configured photodetectors"""
+        return self.config.get("photodetectors", [])
+
+    def get_system_parameters(self) -> Dict:
+        """Get system parameters"""
+        return self.config.get("system_parameters", {})
+
+
 class LightSourceManager:
     """
     Manager for light source configuration and parameters
@@ -233,7 +457,8 @@ class CIRCalculatorWithLoS(CIRCalculator):
     """
 
     def __init__(self, csv_file_path: str, led_total_power_W: float = 1.0,
-                 light_source_config: Optional[str] = None):
+                 light_source_config: Optional[str] = None,
+                 pd_config: Optional[str] = None):
         """
         Initialize the extended CIR calculator
 
@@ -251,6 +476,13 @@ class CIRCalculatorWithLoS(CIRCalculator):
 
         # Load light source configuration
         self.light_source_config = self.light_source_manager.load_or_create_config()
+
+        # Initialize PD manager
+        pd_config_file = pd_config or "pd_config.json"
+        self.pd_manager = PDManager(pd_config_file)
+
+        # Load PD configuration
+        self.pd_config = self.pd_manager.load_or_create_config()
 
         # Storage for separated paths
         self.los_paths = None
@@ -270,6 +502,7 @@ class CIRCalculatorWithLoS(CIRCalculator):
 
         print(f"🔧 CIR Calculator with LoS initialized")
         print(f"   Light sources: {len(self.light_source_config['light_sources'])}")
+        print(f"   Photodetectors: {len(self.pd_config['photodetectors'])}")
 
     def load_data(self):
         """
@@ -395,16 +628,26 @@ class CIRCalculatorWithLoS(CIRCalculator):
                 debug_file.close()
             return np.array([])
 
-        # Extract static parameters from CSV
-        A_receiver = self.static_params.get('A_receiver_area_m2', 4.938271e-10)
-        # Set PD FOV to 180 degrees (π radians) for maximum coverage
-        FOV_receiver_rad = np.pi  # 180 degrees
-        T_s = self.static_params.get('T_s_optical_filter_gain', 1.0)
-        g_optical = self.static_params.get('g_optical_concentration', 1.0)
+        # Get PD parameters from configuration
+        photodetectors = self.pd_manager.get_photodetectors()
+        if not photodetectors:
+            print("❌ No photodetectors configured")
+            if debug_file:
+                debug_file.close()
+            return np.array([])
+        
+        # Use first PD configuration as representative
+        pd_config_data = photodetectors[0]
+        A_receiver = pd_config_data.get('area_m2', 4.938271e-10)
+        FOV_receiver_deg = pd_config_data.get('fov_deg', 180.0)
+        FOV_receiver_rad = np.radians(FOV_receiver_deg)
+        T_s = pd_config_data.get('optical_filter_gain', 1.0)
+        g_optical = pd_config_data.get('optical_concentration', 1.0)
 
-        print(f"📋 Using parameters:")
+        print(f"📋 Using PD parameters:")
+        print(f"   PD ID: {pd_config_data.get('id', 'unknown')}")
         print(f"   Receiver area: {A_receiver:.2e} m²")
-        print(f"   FOV: {np.degrees(FOV_receiver_rad):.1f}°")
+        print(f"   FOV: {FOV_receiver_deg:.1f}°")
         print(f"   Filter gain: {T_s}")
         print(f"   Optical concentration: {g_optical}")
 
@@ -1513,11 +1756,20 @@ MIXED MODE BENEFITS:
                     led_power = led['power_W']
                     lambertian_order = led['lambertian_order']
                     
-                    A_receiver = self.static_params.get('A_receiver_area_m2', 4.938271e-10)
-                    # Set PD FOV to 180 degrees (π radians) for maximum coverage
-                    FOV_receiver_rad = np.pi  # 180 degrees
-                    T_s = self.static_params.get('T_s_optical_filter_gain', 1.0)
-                    g_optical = self.static_params.get('g_optical_concentration', 1.0)
+                    # Get PD parameters from configuration
+                    photodetectors = self.pd_manager.get_photodetectors()
+                    if photodetectors:
+                        pd_config_data = photodetectors[0]
+                        A_receiver = pd_config_data.get('area_m2', 4.938271e-10)
+                        FOV_receiver_rad = np.radians(pd_config_data.get('fov_deg', 180.0))
+                        T_s = pd_config_data.get('optical_filter_gain', 1.0)
+                        g_optical = pd_config_data.get('optical_concentration', 1.0)
+                    else:
+                        # Fallback to default values
+                        A_receiver = 4.938271e-10
+                        FOV_receiver_rad = np.pi
+                        T_s = 1.0
+                        g_optical = 1.0
                     
                     H_los = self._calculate_los_channel_gain(
                         led_pos, led_normal, pd_pos, pd_normal,
