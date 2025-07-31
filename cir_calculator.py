@@ -194,7 +194,7 @@ class CIRCalculator:
         emission_angles = self.path_data['EmissionAngle_rad'].values
         reception_angles = self.path_data['ReceptionAngle_rad'].values
         reflectance_products = self.path_data['ReflectanceProduct'].values
-        emitted_powers = self.path_data['EmittedPower_W'].values
+        emitted_powers = self.path_data['OriginalEmittedPower_W'].values
 
         # Check if we have any data to process
         if len(distances) == 0:
@@ -568,7 +568,7 @@ class CIRCalculator:
         delay_spread_10_90 = sorted_delays[idx_90] - sorted_delays[idx_10]
 
         # Channel DC gain
-        dc_gain = total_power / self.path_data['EmittedPower_W'].sum()
+        dc_gain = total_power / self.path_data['OriginalEmittedPower_W'].sum()
 
         stats = {
             'total_received_power_W': total_power,
@@ -842,7 +842,7 @@ class CIRCalculator:
         total_received_power = received_powers.sum()
 
         # Total emitted power
-        total_emitted_power = self.path_data['EmittedPower_W'].sum()
+        total_emitted_power = self.path_data['OriginalEmittedPower_W'].sum()
 
         # Path loss calculation
         if total_emitted_power > 0:
