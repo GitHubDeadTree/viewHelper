@@ -1634,8 +1634,10 @@ def main():
         print(f"Processing: {csv_file}")
         print(f"{'='*60}")
 
-        # Create output directory based on CSV filename
-        output_dir = current_dir / f"results_{csv_file.stem}"
+        # Create output directory in CIRResult folder
+        cir_result_dir = current_dir / "CIRResult"
+        cir_result_dir.mkdir(exist_ok=True)
+        output_dir = cir_result_dir / f"results_{csv_file.stem}"
         output_dir.mkdir(exist_ok=True)
         print(f"Output directory: {output_dir}")
 
@@ -1716,10 +1718,11 @@ def main():
     print("ALL FILES PROCESSED")
     print(f"{'='*60}")
     print("Results saved in directories:")
+    cir_result_dir = current_dir / "CIRResult"
     for csv_file in csv_files:
-        output_dir = current_dir / f"results_{csv_file.stem}"
+        output_dir = cir_result_dir / f"results_{csv_file.stem}"
         if output_dir.exists():
-            print(f"  - results_{csv_file.stem}/")
+            print(f"  - CIRResult/results_{csv_file.stem}/")
 
 if __name__ == "__main__":
     main()
