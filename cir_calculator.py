@@ -36,13 +36,14 @@ class CIRCalculator:
     CIR Calculator for Visible Light Communication systems
     """
 
-    def __init__(self, csv_file_path, led_total_power_W=1.0):
+    def __init__(self, csv_file_path, led_total_power_W=1.0, pd_config=None):
         """
         Initialize the CIR calculator with path tracing data
 
         Args:
             csv_file_path (str): Path to the CSV file containing path data
             led_total_power_W (float): Total LED power in Watts for normalization (default: 1.0W)
+            pd_config (dict): Photodetector configuration dictionary (optional)
         """
         self.csv_file_path = csv_file_path
         self.static_params = {}
@@ -53,6 +54,9 @@ class CIRCalculator:
         # LED power settings
         self.led_total_power_W = led_total_power_W  # Total LED power in Watts
         self.power_normalization_applied = False
+
+        # PD configuration settings
+        self.pd_config = pd_config or {}
 
         # Physical constants
         self.LIGHT_SPEED = 3e8  # m/s, speed of light in air
@@ -181,11 +185,21 @@ class CIRCalculator:
         """
         print("Calculating path powers...")
 
-        # Extract static parameters
-        A_receiver = self.static_params.get('A_receiver_area_m2', 4.938271e-10)
+        # Extract parameters from PD configuration or use static parameters as fallback
+        if self.pd_config and 'photodetectors' in self.pd_config and len(self.pd_config['photodetectors']) > 0:
+            # Use first photodetector configuration
+            pd_params = self.pd_config['photodetectors'][0]
+            A_receiver = pd_params.get('area_m2', 4.938271e-10)
+            T_s = pd_params.get('optical_filter_gain', 1.0)
+            g_optical = pd_params.get('optical_concentration', 1.0)
+        else:
+            # Fallback to static parameters
+            A_receiver = self.static_params.get('A_receiver_area_m2', 4.938271e-10)
+            T_s = self.static_params.get('T_s_optical_filter_gain', 1.0)
+            g_optical = self.static_params.get('g_optical_concentration', 1.0)
+        
+        # Lambertian order from static parameters (LED property)
         m_lambertian = self.static_params.get('m_led_lambertian_order', 1.0)
-        T_s = self.static_params.get('T_s_optical_filter_gain', 1.0)
-        g_optical = self.static_params.get('g_optical_concentration', 1.0)
 
         print(f"Using parameters: A={A_receiver:.2e}, m={m_lambertian}, T_s={T_s}, g={g_optical}")
 

@@ -467,8 +467,15 @@ class CIRCalculatorWithLoS(CIRCalculator):
             led_total_power_W (float): Total LED power in Watts for normalization
             light_source_config (str): Path to light source configuration file
         """
-        # Initialize parent class
-        super().__init__(csv_file_path, led_total_power_W)
+        # Initialize PD manager first to get configuration
+        pd_config_file = pd_config or "pd_config.json"
+        self.pd_manager = PDManager(pd_config_file)
+
+        # Load PD configuration
+        self.pd_config = self.pd_manager.load_or_create_config()
+
+        # Initialize parent class with PD configuration
+        super().__init__(csv_file_path, led_total_power_W, pd_config=self.pd_config)
 
         # Initialize light source manager
         config_file = light_source_config or "light_source_config.json"
@@ -476,13 +483,6 @@ class CIRCalculatorWithLoS(CIRCalculator):
 
         # Load light source configuration
         self.light_source_config = self.light_source_manager.load_or_create_config()
-
-        # Initialize PD manager
-        pd_config_file = pd_config or "pd_config.json"
-        self.pd_manager = PDManager(pd_config_file)
-
-        # Load PD configuration
-        self.pd_config = self.pd_manager.load_or_create_config()
 
         # Storage for separated paths
         self.los_paths = None
