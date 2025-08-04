@@ -956,6 +956,25 @@ class CIRCalculatorWithLoS(CIRCalculator):
         print(f"   Reception angle: {np.degrees(self.los_reception_angles[0]):.1f}°")
         print(f"   Distance: {self.los_distances[0]:.3f} m")
 
+    def get_los_euclidean_distance(self):
+        """
+        Get LoS euclidean distance calculated from LED and PD positions
+        
+        Returns:
+            float: Euclidean distance in meters, or 0.0 if not available
+        """
+        if (self.los_geometric_data is not None and 
+            'distances_m' in self.los_geometric_data and 
+            len(self.los_geometric_data['distances_m']) > 0):
+            return self.los_geometric_data['distances_m'][0]
+        elif hasattr(self, 'pd_position'):
+            # Calculate on-the-fly if geometric data not available
+            light_sources = self.light_source_manager.get_light_sources()
+            if light_sources:
+                led_pos = np.array(light_sources[0]['position'])
+                return np.linalg.norm(self.pd_position - led_pos)
+        return 0.0
+
     def plot_cir_results(self, save_path=None):
         """
         Create comprehensive visualization of CIR results
@@ -1054,11 +1073,11 @@ class CIRCalculatorWithLoS(CIRCalculator):
         # Plot LoS data if available
         if (self.los_paths is not None and len(self.los_paths) > 0 and 
             self.los_powers is not None and len(self.los_powers) > 0):
-            # Use representative LoS path data
-            los_path_length = self.los_paths.iloc[0]['PathLength_m']
-            plt.scatter([los_path_length], self.los_powers,
+            # Use euclidean distance instead of path tracing distance
+            los_euclidean_distance = self.get_los_euclidean_distance()
+            plt.scatter([los_euclidean_distance], self.los_powers,
                        alpha=0.8, s=100, c='red', marker='^',
-                       label=f'LoS (Representative)', zorder=5)
+                       label=f'LoS (Euclidean)', zorder=5)
         
         # Plot NLoS data if available
         if self.nlos_paths is not None and len(self.nlos_paths) > 0:
