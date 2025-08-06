@@ -171,7 +171,7 @@ class CIRCalculator:
             if validation_stats['invalid_reflection_counts'] > 0:
                 print(f"  - Invalid reflection counts: {validation_stats['invalid_reflection_counts']}")
         else:
-            print("✅ All paths passed validation checks")
+            print("All paths passed validation checks")
 
         return valid_data, validation_stats
 

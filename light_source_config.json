@@ -1,24 +1,24 @@
 {
   "light_sources": [
     {
-      "id": "1",
+      "id": "LED_1",
       "position": [
-        1.63,
-        1.086,
-        3.419
+        0.0,
+        0.3,
+        10.0
       ],
       "normal_vector": [
-        1,
-        0,
-        0
+        0.0,
+        0.0,
+        -1.0
       ],
-      "power_W": 1.2,
+      "power_W": 100.0,
       "half_power_angle_deg": 60.0,
-      "lambertian_order": 1.0000000000000002
+      "lambertian_order": 1.0
     }
   ],
   "system_parameters": {
-    "refractive_index": 2.0,
-    "environment_factor": 2.0
+    "refractive_index": 1.0,
+    "environment_factor": 1.0
   }
 }

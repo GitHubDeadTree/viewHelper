@@ -29,6 +29,9 @@ import json
 import os
 from typing import Dict, List, Tuple, Optional, Union
 import datetime
+import concurrent.futures
+from concurrent.futures import ThreadPoolExecutor
+import multiprocessing as mp
 
 # Import the original CIR Calculator
 from cir_calculator import CIRCalculator
@@ -71,10 +74,10 @@ class PDManager:
             try:
                 with open(self.config_file, 'r', encoding='utf-8') as f:
                     self.config = json.load(f)
-                print(f"✅ Loaded {len(self.config['photodetectors'])} photodetector(s)")
+                print(f"Loaded {len(self.config['photodetectors'])} photodetector(s)")
                 return self.config
             except (json.JSONDecodeError, KeyError) as e:
-                print(f"❌ Error loading PD config file: {e}")
+                print(f"Error loading PD config file: {e}")
                 print("Creating new PD configuration...")
                 return self._create_new_config()
         else:
@@ -218,7 +221,7 @@ class PDManager:
 
             photodetectors.append(photodetector)
 
-            print(f"✅ Configured {pd_id}: Area={area:.2e} m², Position={position}, FOV={fov}°")
+            print(f"Configured {pd_id}: Area={area:.2e} m², Position={position}, FOV={fov}°")
 
         # System parameters
         print(f"\n--- System Parameters ---")
@@ -240,7 +243,7 @@ class PDManager:
         # Save configuration
         self.save_config()
 
-        print(f"\n✅ PD Configuration saved to: {self.config_file}")
+        print(f"\nPD Configuration saved to: {self.config_file}")
         print("="*60)
 
         return self.config
@@ -251,7 +254,7 @@ class PDManager:
             with open(self.config_file, 'w', encoding='utf-8') as f:
                 json.dump(self.config, f, indent=2, ensure_ascii=False)
         except Exception as e:
-            print(f"❌ Error saving PD configuration: {e}")
+            print(f"Error saving PD configuration: {e}")
 
     def get_photodetectors(self) -> List[Dict]:
         """Get list of configured photodetectors"""
@@ -295,10 +298,10 @@ class LightSourceManager:
             try:
                 with open(self.config_file, 'r', encoding='utf-8') as f:
                     self.config = json.load(f)
-                print(f"✅ Loaded {len(self.config['light_sources'])} light source(s)")
+                print(f"Loaded {len(self.config['light_sources'])} light source(s)")
                 return self.config
             except (json.JSONDecodeError, KeyError) as e:
-                print(f"❌ Error loading config file: {e}")
+                print(f"Error loading config file: {e}")
                 print("Creating new configuration...")
                 return self._create_new_config()
         else:
@@ -440,7 +443,7 @@ class LightSourceManager:
             with open(self.config_file, 'w', encoding='utf-8') as f:
                 json.dump(self.config, f, indent=2, ensure_ascii=False)
         except Exception as e:
-            print(f"❌ Error saving configuration: {e}")
+            print(f"Error saving configuration: {e}")
 
     def get_light_sources(self) -> List[Dict]:
         """Get list of configured light sources"""
@@ -498,29 +501,226 @@ class CIRCalculatorWithLoS(CIRCalculator):
         self.los_emission_angles = None      # LoS emission angles
         self.los_reception_angles = None     # LoS reception angles
         self.los_distances = None            # LoS distances
-        self.los_geometric_data = None       # LoS geometric data
+        self.los_geometric_data = None       # LoS geometric data\n        \n        # NEE data processing flags and storage\n        self.has_nee_paths = False\n        self.path_length_recalculated = False\n        self.nee_light_source_positions = None
 
-        print(f"🔧 CIR Calculator with LoS initialized")
+        print(f"CIR Calculator with LoS initialized")
         print(f"   Light sources: {len(self.light_source_config['light_sources'])}")
         print(f"   Photodetectors: {len(self.pd_config['photodetectors'])}")
 
     def load_data(self):
         """
-        Load path tracing data and separate LoS and NLoS paths
+        Load path tracing data with NEE support and separate LoS and NLoS paths
         """
-        # Call parent's load_data method
+        # Call parent's load_data method first
         super().load_data()
 
         if self.path_data is not None and len(self.path_data) > 0:
-            print("\n🔍 Separating LoS and NLoS paths...")
+            print("\nProcessing NEE path data...")
+            # Check for NEE fields and process accordingly
+            self.process_nee_data()
             self.separate_los_nlos_paths()
             self.calculate_pd_parameters()
         else:
-            print("❌ No valid path data loaded")
+            print("No valid path data loaded")
 
+
+    def process_nee_data(self):
+        """
+        Process NEE path data and recalculate path lengths based on vertex coordinates
+        """
+        if self.path_data is None or len(self.path_data) == 0:
+            print("❌ No path data available for NEE processing")
+            return
+            
+        # Check if NEE fields exist
+        required_nee_fields = ['IsNEEPath']
+        optional_nee_fields = ['LightSourcePosition_X', 'LightSourcePosition_Y', 'LightSourcePosition_Z']
+        
+        has_nee_field = all(field in self.path_data.columns for field in required_nee_fields)
+        has_light_source_pos = all(field in self.path_data.columns for field in optional_nee_fields)
+        
+        if has_nee_field:
+            nee_count = len(self.path_data[self.path_data['IsNEEPath'] == 1])
+            total_count = len(self.path_data)
+            print(f"NEE path detection:")
+            print(f"   NEE paths: {nee_count}/{total_count} ({nee_count/total_count*100:.1f}%)")
+            self.has_nee_paths = True
+            
+            if has_light_source_pos:
+                print(f"   Light source positions: Available")
+                self.recalculate_path_lengths()
+            else:
+                print(f"   Light source positions: Not available - using original PathLength_m")
+        else:
+            print(f"Warning: NEE field 'IsNEEPath' not found - treating as legacy data format")
+            self.has_nee_paths = False
+    
+    def recalculate_path_lengths(self):
+        """
+        Recalculate path lengths based on vertex coordinates for better accuracy
+        """
+        print("Recalculating path lengths based on vertex coordinates...")
+        
+        # Use multithreading for medium/large datasets (lowered threshold for better performance)
+        if len(self.path_data) > 100:
+            print(f"   Using multithreading for {len(self.path_data)} paths")
+            recalculated_lengths = self._recalculate_paths_threaded()
+        else:
+            print(f"   Using sequential processing for {len(self.path_data)} paths")
+            recalculated_lengths = self._recalculate_paths_sequential()
+        
+        # Update the PathLength_m column with recalculated values
+        original_lengths = self.path_data['PathLength_m'].copy()
+        self.path_data['PathLength_m'] = recalculated_lengths
+        
+        # Store original lengths for comparison
+        self.path_data['OriginalPathLength_m'] = original_lengths
+        
+        # Statistics
+        length_diff = recalculated_lengths - original_lengths
+        avg_diff_percent = (length_diff / original_lengths * 100).mean()
+        
+        print(f"✅ Path length recalculation complete:")
+        print(f"   Average difference: {avg_diff_percent:.2f}%")
+        print(f"   Max difference: {length_diff.max():.3f}m")
+        print(f"   Min difference: {length_diff.min():.3f}m")
+        
+        self.path_length_recalculated = True
+    
+    def _recalculate_paths_sequential(self):
+        """
+        Recalculate path lengths sequentially
+        """
+        recalculated_lengths = []
+        
+        for idx, row in self.path_data.iterrows():
+            length = self._calculate_single_path_length(row)
+            recalculated_lengths.append(length)
+            
+        return np.array(recalculated_lengths)
+    
+    def _recalculate_paths_threaded(self):
+        """
+        Recalculate path lengths using multithreading
+        """
+        # Determine optimal number of threads (improved algorithm)
+        cpu_count = mp.cpu_count()
+        data_size = len(self.path_data)
+        
+        if data_size < 500:
+            max_workers = min(cpu_count, 4)  # Small datasets
+        elif data_size < 5000:
+            max_workers = min(cpu_count, 8)  # Medium datasets
+        else:
+            max_workers = min(cpu_count * 2, 16)  # Large datasets
+            
+        print(f"   Using {max_workers} worker threads for {data_size} paths")
+        
+        # Split data into chunks
+        path_rows = [row for _, row in self.path_data.iterrows()]
+        
+        recalculated_lengths = []
+        
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            # Submit all tasks
+            future_to_idx = {executor.submit(self._calculate_single_path_length, row): idx 
+                           for idx, row in enumerate(path_rows)}
+            
+            # Collect results in order with progress tracking
+            results = [None] * len(path_rows)
+            completed_count = 0
+            total_paths = len(path_rows)
+            
+            for future in concurrent.futures.as_completed(future_to_idx):
+                idx = future_to_idx[future]
+                try:
+                    result = future.result()
+                    results[idx] = result
+                    completed_count += 1
+                    
+                    # Show progress every 10% or 1000 paths
+                    if completed_count % max(1, min(1000, total_paths // 10)) == 0:
+                        progress = completed_count / total_paths * 100
+                        print(f"   Progress: {completed_count}/{total_paths} ({progress:.1f}%)")
+                        
+                except Exception as exc:
+                    print(f'Path {idx} generated an exception: {exc}')
+                    results[idx] = path_rows[idx]['PathLength_m']  # Fall back to original
+                    completed_count += 1
+        
+        return np.array(results)
+    
+    def _calculate_single_path_length(self, path_row):
+        """
+        Calculate actual path length for a single path based on vertex coordinates
+        Path goes: PD -> Vertex1 -> Vertex2 -> ... -> LightSource
+        
+        Args:
+            path_row: Pandas Series containing path data
+            
+        Returns:
+            float: Calculated path length in meters
+        """
+        try:
+            total_length = 0.0
+            
+            # Start from PD position (BasePosition)
+            current_pos = np.array([
+                path_row['BasePosition_X'],
+                path_row['BasePosition_Y'], 
+                path_row['BasePosition_Z']
+            ])
+            
+            # Optimized vertex processing - pre-identify vertex columns
+            vertex_cols = {}
+            for col in path_row.index:
+                if col.startswith('Vertex') and col.endswith(('_X', '_Y', '_Z')):
+                    parts = col.rsplit('_', 1)
+                    if len(parts) == 2:
+                        vertex_name, coord = parts
+                        if vertex_name not in vertex_cols:
+                            vertex_cols[vertex_name] = {}
+                        vertex_cols[vertex_name][coord] = col
+            
+            # Process vertices in sorted order
+            for vertex_name in sorted(vertex_cols.keys()):
+                coords = vertex_cols[vertex_name]
+                if 'X' in coords and 'Y' in coords and 'Z' in coords:
+                    vertex_pos = np.array([
+                        path_row[coords['X']],
+                        path_row[coords['Y']],
+                        path_row[coords['Z']]
+                    ])
+                    
+                    # Add segment length using optimized norm calculation
+                    diff = vertex_pos - current_pos
+                    segment_length = np.sqrt(np.sum(diff * diff))
+                    total_length += segment_length
+                    current_pos = vertex_pos
+            
+            # Final segment to light source (if position is available)
+            if all(col in path_row.index for col in ['LightSourcePosition_X', 'LightSourcePosition_Y', 'LightSourcePosition_Z']):
+                light_source_pos = np.array([
+                    path_row['LightSourcePosition_X'],
+                    path_row['LightSourcePosition_Y'],
+                    path_row['LightSourcePosition_Z']
+                ])
+                
+                final_segment = np.linalg.norm(light_source_pos - current_pos)
+                total_length += final_segment
+            else:
+                # Fallback: use original PathLength_m if light source position not available
+                return path_row['PathLength_m']
+                
+            return total_length
+            
+        except Exception as e:
+            # Fallback to original length if calculation fails
+            print(f"Warning: Path length calculation failed for path, using original: {e}")
+            return path_row['PathLength_m']
     def separate_los_nlos_paths(self):
         """
-        Separate Line-of-Sight and Non-Line-of-Sight paths based on reflection count
+        Separate Line-of-Sight and Non-Line-of-Sight paths based on reflection count\n        Enhanced with NEE path filtering for NLoS paths
         """
         if self.path_data is None:
             print("❌ No path data available for separation")
@@ -531,62 +731,110 @@ class CIRCalculatorWithLoS(CIRCalculator):
         nlos_mask = self.path_data['ReflectionCount'] > 0
 
         self.los_paths = self.path_data[los_mask].copy()
-        self.nlos_paths = self.path_data[nlos_mask].copy()
+        
+        # NLoS paths: filter to only include NEE paths if NEE data is available
+        nlos_candidates = self.path_data[nlos_mask].copy()
+        
+        if self.has_nee_paths and 'IsNEEPath' in nlos_candidates.columns:
+            # Filter NLoS paths to only include NEE paths (IsNEEPath = 1)
+            nee_nlos_mask = nlos_candidates['IsNEEPath'] == 1
+            self.nlos_paths = nlos_candidates[nee_nlos_mask].copy()
+            print(f"   Filtering NLoS paths: {len(nlos_candidates)} candidates → {len(self.nlos_paths)} NEE paths")
+            
+            # Debug info for NEE filtering
+            if len(nlos_candidates) > 0:
+                unique_nee_values = nlos_candidates['IsNEEPath'].unique()
+                print(f"   NEE values in NLoS candidates: {unique_nee_values}")
+                nee_count_by_value = nlos_candidates['IsNEEPath'].value_counts()
+                print(f"   NEE value distribution: {dict(nee_count_by_value)}")
+        else:
+            # No NEE filtering available, use all NLoS paths
+            self.nlos_paths = nlos_candidates
+            print(f"   Using all NLoS paths: {len(self.nlos_paths)} paths")
 
         print(f"📊 Path separation results:")
         print(f"   LoS paths (ReflectionCount=0): {len(self.los_paths)}")
-        print(f"   NLoS paths (ReflectionCount>0): {len(self.nlos_paths)}")
+        nlos_label = f"   NEE NLoS paths (ReflectionCount>0)" if self.has_nee_paths else f"   NLoS paths (ReflectionCount>0)"
+        nlos_count = len(self.nlos_paths) if self.nlos_paths is not None else 0
+        print(f"{nlos_label}: {nlos_count}")
         print(f"   Total paths: {len(self.path_data)}")
+        
+        # Enhanced NEE statistics
+        if self.has_nee_paths and self.nlos_paths is not None and len(self.nlos_paths) > 0:
+            if 'IsNEEPath' in self.path_data.columns:
+                total_nlos = len(self.path_data[self.path_data['ReflectionCount'] > 0])
+                nee_nlos = len(self.nlos_paths)
+                print(f"   NEE filtering efficiency: {nee_nlos}/{total_nlos} ({nee_nlos/total_nlos*100:.1f}%) NLoS paths are NEE paths")
 
         if len(self.los_paths) == 0:
             print("⚠️  Warning: No LoS paths found in data")
-        if len(self.nlos_paths) == 0:
-            print("⚠️  Warning: No NLoS paths found in data")
+        if self.nlos_paths is None or len(self.nlos_paths) == 0:
+            warning_msg = "⚠️  Warning: No NEE NLoS paths found in data" if self.has_nee_paths else "⚠️  Warning: No NLoS paths found in data"
+            print(warning_msg)
+
 
     def calculate_pd_parameters(self):
         """
-        Calculate PD position and normal vector from a single representative LoS path
+        Calculate PD position and normal vector from configuration or available path data
+        No longer dependent on LoS paths existence
         """
-        if self.los_paths is None or len(self.los_paths) == 0:
-            print("❌ No LoS paths available for PD parameter calculation")
+        # Try to get PD parameters from configuration first
+        if self.pd_config and 'photodetectors' in self.pd_config and len(self.pd_config['photodetectors']) > 0:
+            pd_config_data = self.pd_config['photodetectors'][0]
+            if 'position' in pd_config_data and 'normal_vector' in pd_config_data:
+                self.pd_position = np.array(pd_config_data['position'])
+                self.pd_normal = np.array(pd_config_data['normal_vector'])
+                
+                print("🧮 Using PD parameters from configuration:")
+                print(f"   PD position: [{self.pd_position[0]:.3f}, {self.pd_position[1]:.3f}, {self.pd_position[2]:.3f}]")
+                print(f"   PD normal: [{self.pd_normal[0]:.3f}, {self.pd_normal[1]:.3f}, {self.pd_normal[2]:.3f}]")
+                return
+        
+        # Fallback: calculate from available path data (any path will do)
+        if self.path_data is not None and len(self.path_data) > 0:
+            print("🧮 Calculating PD parameters from available path data...")
+            
+            # Use first available path for PD parameter calculation
+            first_path = self.path_data.iloc[0]
+            self.pd_position = np.array([
+                first_path['BasePosition_X'],
+                first_path['BasePosition_Y'],
+                first_path['BasePosition_Z']
+            ])
+            
+            # Calculate PD normal vector (use default if vertex data not available)
+            try:
+                vertex1 = np.array([
+                    first_path['Vertex1_X'],
+                    first_path['Vertex1_Y'],
+                    first_path['Vertex1_Z']
+                ])
+                vertex2 = np.array([
+                    first_path['Vertex2_X'],
+                    first_path['Vertex2_Y'],
+                    first_path['Vertex2_Z']
+                ])
+                
+                # Calculate direction vector
+                direction_vector = vertex2 - vertex1
+                norm = np.linalg.norm(direction_vector)
+                if norm > 1e-10:
+                    self.pd_normal = direction_vector / norm
+                else:
+                    self.pd_normal = np.array([0.0, 0.0, 1.0])  # Default upward normal
+            except (KeyError, IndexError):
+                # Fallback to default normal if vertex data not available
+                self.pd_normal = np.array([0.0, 0.0, 1.0])
+            
+            print(f"✅ Calculated PD parameters:")
+            print(f"   PD position: [{self.pd_position[0]:.3f}, {self.pd_position[1]:.3f}, {self.pd_position[2]:.3f}]")
+            print(f"   PD normal: [{self.pd_normal[0]:.3f}, {self.pd_normal[1]:.3f}, {self.pd_normal[2]:.3f}]")
             return
-
-        print("🧮 Calculating PD parameters from representative LoS path...")
-
-        # Extract PD position from the first LoS path (representative)
-        first_los_path = self.los_paths.iloc[0]
-        self.pd_position = np.array([
-            first_los_path['BasePosition_X'],
-            first_los_path['BasePosition_Y'],
-            first_los_path['BasePosition_Z']
-        ])
-
-        # Calculate PD normal vector from the first LoS path (Vertex1 to Vertex2)
-        vertex1 = np.array([
-            first_los_path['Vertex1_X'],
-            first_los_path['Vertex1_Y'],
-            first_los_path['Vertex1_Z']
-        ])
-        vertex2 = np.array([
-            first_los_path['Vertex2_X'],
-            first_los_path['Vertex2_Y'],
-            first_los_path['Vertex2_Z']
-        ])
-
-        # Calculate direction vector
-        direction_vector = vertex2 - vertex1
-
-        # Normalize to get unit normal vector
-        norm = np.linalg.norm(direction_vector)
-        if norm > 1e-10:
-            self.pd_normal = direction_vector / norm
-        else:
-            self.pd_normal = np.array([0.0, 0.0, 1.0])  # Default normal
-
-        print(f"✅ Calculated parameters for representative PD:")
-        print(f"   PD position: [{self.pd_position[0]:.3f}, {self.pd_position[1]:.3f}, {self.pd_position[2]:.3f}]")
-        print(f"   PD normal: [{self.pd_normal[0]:.3f}, {self.pd_normal[1]:.3f}, {self.pd_normal[2]:.3f}]")
-
+            
+        # Last resort: use default values
+        print("⚠️  No path data available, using default PD parameters")
+        self.pd_position = np.array([0.0, 0.0, 0.0])
+        self.pd_normal = np.array([0.0, 0.0, 1.0])
     def calculate_los_powers_formula(self, debug=True) -> np.ndarray:
         """
         Calculate LoS path powers using theoretical formulas
@@ -877,12 +1125,13 @@ class CIRCalculatorWithLoS(CIRCalculator):
             results['los_power_ratio'] = results['los_total_power_W'] / total_power
             results['nlos_power_ratio'] = results['nlos_total_power_W'] / total_power
 
-        # Print summary
-        print(f"📈 LoS vs NLoS Analysis Results:")
+        # Print summary with NEE-aware labels
+        nlos_label = "NEE NLoS Paths" if self.has_nee_paths else "NLoS Paths"
+        print(f"📈 LoS vs {nlos_label} Analysis Results:")
         print(f"   LoS Paths: {results['los_paths_count']} ({results['los_power_ratio']*100:.1f}% power)")
-        print(f"   NLoS Paths: {results['nlos_paths_count']} ({results['nlos_power_ratio']*100:.1f}% power)")
+        print(f"   {nlos_label}: {results['nlos_paths_count']} ({results['nlos_power_ratio']*100:.1f}% power)")
         print(f"   LoS Power: {results['los_total_power_W']:.2e} W (avg: {results['los_mean_power_W']:.2e} W)")
-        print(f"   NLoS Power: {results['nlos_total_power_W']:.2e} W (avg: {results['nlos_mean_power_W']:.2e} W)")
+        print(f"   {nlos_label} Power: {results['nlos_total_power_W']:.2e} W (avg: {results['nlos_mean_power_W']:.2e} W)")
 
         return results
 
@@ -1043,31 +1292,37 @@ class CIRCalculatorWithLoS(CIRCalculator):
         ax2.text(0.02, 0.02, '(b)', transform=ax2.transAxes, fontsize=14, fontweight='bold',
                 bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
 
-        # 3. Path Length Distribution with LoS/NLoS separation
+        # 3. Path Length Distribution with LoS/NEE separation
         ax3 = plt.subplot(3, 2, 3)
         
-        # Plot NLoS path lengths
+        # Plot NEE NLoS path lengths (filtered data)
         if self.nlos_paths is not None and len(self.nlos_paths) > 0:
+            nee_label = f'NEE NLoS Paths ({len(self.nlos_paths)})'
+            if self.path_length_recalculated:
+                nee_label += ' [Recalculated]'
             plt.hist(self.nlos_paths['PathLength_m'], bins=50, alpha=0.7, color='blue', 
-                    label=f'NLoS Paths ({len(self.nlos_paths)})')
+                    label=nee_label)
         
         # Plot LoS path lengths (calculated distances)
         if (self.los_geometric_data is not None and self.los_powers is not None and 
             len(self.los_powers) > 0):
             distances = self.los_geometric_data['distances_m']
             plt.hist(distances, bins=30, alpha=0.8, color='red', 
-                    label=f'LoS Paths ({len(distances)})')
+                    label=f'LoS Paths ({len(distances)}) [Formula]')
         
         plt.xlabel('Path Length (m)')
         plt.ylabel('Number of Paths')
-        plt.title('Distribution of Path Lengths (LoS vs NLoS)')
+        title = 'Distribution of Path Lengths (LoS vs NEE NLoS)'
+        if self.has_nee_paths:
+            title += f'\n[NEE Data Mode]'
+        plt.title(title)
         plt.legend()
         plt.grid(True, alpha=0.3)
         # Add subplot number
         ax3.text(0.02, 0.02, '(c)', transform=ax3.transAxes, fontsize=14, fontweight='bold',
                 bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
 
-        # 4. Power vs Path Length (Separated LoS and NLoS)
+        # 4. Power vs Path Length (Separated LoS and NEE NLoS)
         ax4 = plt.subplot(3, 2, 4)
         
         # Plot LoS data if available
@@ -1077,29 +1332,37 @@ class CIRCalculatorWithLoS(CIRCalculator):
             los_euclidean_distance = self.get_los_euclidean_distance()
             plt.scatter([los_euclidean_distance], self.los_powers,
                        alpha=0.8, s=100, c='red', marker='^',
-                       label=f'LoS (Euclidean)', zorder=5)
+                       label=f'LoS (Formula)', zorder=5)
         
-        # Plot NLoS data if available
+        # Plot NEE NLoS data if available
         if self.nlos_paths is not None and len(self.nlos_paths) > 0:
-            # Calculate NLoS powers separately
+            # Calculate NEE NLoS powers separately
             original_path_data = self.path_data
             self.path_data = self.nlos_paths
-            nlos_powers = super().calculate_path_powers()
+            nee_powers = super().calculate_path_powers()
             self.path_data = original_path_data
             
-            if len(nlos_powers) > 0:
-                plt.scatter(self.nlos_paths['PathLength_m'], nlos_powers,
+            if len(nee_powers) > 0:
+                nee_label = 'NEE NLoS Paths'
+                if self.path_length_recalculated:
+                    nee_label += ' (Recalc.)'
+                plt.scatter(self.nlos_paths['PathLength_m'], nee_powers,
                            alpha=0.6, s=20, c=self.nlos_paths['ReflectionCount'],
-                           cmap='viridis', label='NLoS Paths')
+                           cmap='viridis', label=nee_label)
         
         plt.xlabel('Path Length (m)')
         plt.ylabel('Received Power (W)')
-        plt.title('Received Power vs Path Length (LoS vs NLoS)')
+        title = 'Received Power vs Path Length'
+        if self.has_nee_paths:
+            title += ' (LoS Formula + NEE NLoS)'
+        else:
+            title += ' (LoS vs NLoS)'
+        plt.title(title)
         plt.yscale('log')
         plt.grid(True, alpha=0.3)
         plt.legend()
         
-        # Add colorbar only if NLoS data exists
+        # Add colorbar only if NEE NLoS data exists
         if self.nlos_paths is not None and len(self.nlos_paths) > 0:
             plt.colorbar(label='Reflection Count')
         
@@ -1107,7 +1370,7 @@ class CIRCalculatorWithLoS(CIRCalculator):
         ax4.text(0.02, 0.02, '(d)', transform=ax4.transAxes, fontsize=14, fontweight='bold',
                 bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
 
-        # 5. Angle Analysis - Using separated LoS and NLoS data
+        # 5. Angle Analysis - Using separated LoS and NEE NLoS data
         ax5 = plt.subplot(3, 2, 5)
         
         # Plot LoS angle data if available
@@ -1118,24 +1381,24 @@ class CIRCalculatorWithLoS(CIRCalculator):
             los_reception_deg = self.los_geometric_data['reception_angles_deg']
             plt.scatter(los_emission_deg, los_reception_deg,
                        s=200, c='red', marker='^', alpha=0.8,
-                       label='LoS (Representative)', zorder=5)
+                       label='LoS (Formula)', zorder=5)
         
-        # Plot NLoS angle data if available
+        # Plot NEE NLoS angle data if available
         if self.nlos_paths is not None and len(self.nlos_paths) > 0:
-            nlos_emission_deg = np.degrees(self.nlos_paths['EmissionAngle_rad'])
-            nlos_reception_deg = np.degrees(self.nlos_paths['ReceptionAngle_rad'])
+            nee_emission_deg = np.degrees(self.nlos_paths['EmissionAngle_rad'])
+            nee_reception_deg = np.degrees(self.nlos_paths['ReceptionAngle_rad'])
             
-            # Calculate NLoS powers for weighting
+            # Calculate NEE NLoS powers for weighting
             original_path_data = self.path_data
             self.path_data = self.nlos_paths
-            nlos_powers = super().calculate_path_powers()
+            nee_powers = super().calculate_path_powers()
             self.path_data = original_path_data
             
-            if len(nlos_powers) > 0:
-                # Create 2D histogram with power weighting for NLoS data
+            if len(nee_powers) > 0:
+                # Create 2D histogram with power weighting for NEE NLoS data
                 try:
-                    hist, xedges, yedges = np.histogram2d(nlos_emission_deg, nlos_reception_deg,
-                                                        bins=[30, 30], weights=nlos_powers)
+                    hist, xedges, yedges = np.histogram2d(nee_emission_deg, nee_reception_deg,
+                                                        bins=[30, 30], weights=nee_powers)
                     
                     # Mask zero values to avoid log issues
                     hist_masked = np.ma.masked_where(hist <= 0, hist)
@@ -1148,31 +1411,38 @@ class CIRCalculatorWithLoS(CIRCalculator):
                         im = plt.pcolormesh(X, Y, hist_masked.T, cmap='viridis', alpha=0.7,
                                           norm=matplotlib.colors.LogNorm(vmin=hist_masked.min(),
                                                                         vmax=hist_masked.max()))
-                        plt.colorbar(im, label='NLoS Power Density (W)')
+                        plt.colorbar(im, label='NEE Power Density (W)')
                 except Exception as e:
-                    print(f"Warning: Could not create NLoS angle histogram: {e}")
+                    print(f"Warning: Could not create NEE angle histogram: {e}")
                     # Fallback to simple scatter plot
-                    plt.scatter(nlos_emission_deg, nlos_reception_deg,
-                               alpha=0.3, s=10, c='blue', label='NLoS Paths')
+                    nee_label = 'NEE NLoS Paths'
+                    plt.scatter(nee_emission_deg, nee_reception_deg,
+                               alpha=0.3, s=10, c='blue', label=nee_label)
 
             plt.xlabel('Emission Angle (degrees)')
             plt.ylabel('Reception Angle (degrees)')
-            plt.title('Emission vs Reception Angles (Power-Weighted)')
-            plt.colorbar(im, label='Received Power (W)')
+            title = 'Emission vs Reception Angles (Power-Weighted)'
+            if self.has_nee_paths:
+                title += '\n[NEE Data Mode]'
+            plt.title(title)
             plt.grid(True, alpha=0.3)
-
-        
-        plt.xlabel('Emission Angle (degrees)')
-        plt.ylabel('Reception Angle (degrees)')
-        plt.title('Emission vs Reception Angles (LoS vs NLoS)')
-        plt.legend()
-        plt.grid(True, alpha=0.3)
+        else:
+            plt.xlabel('Emission Angle (degrees)')
+            plt.ylabel('Reception Angle (degrees)')
+            title = 'Emission vs Reception Angles'
+            if self.has_nee_paths:
+                title += ' (LoS + NEE NLoS)'
+            else:
+                title += ' (LoS vs NLoS)'
+            plt.title(title)
+            plt.legend()
+            plt.grid(True, alpha=0.3)
 
         # Add subplot number
         ax5.text(0.02, 0.02, '(e)', transform=ax5.transAxes, fontsize=14, fontweight='bold',
                 bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
 
-        # 6. Reflection Analysis
+        # 6. Reflection Analysis (NEE-enhanced)
         ax6 = plt.subplot(3, 2, 6)
         reflection_stats = []
         
@@ -1182,21 +1452,21 @@ class CIRCalculatorWithLoS(CIRCalculator):
             los_power = self.los_powers.sum() if self.los_powers is not None else 0.0
             reflection_stats.append((0, los_count, los_power))
         
-        # Handle NLoS paths (ReflectionCount > 0)
+        # Handle NEE NLoS paths (ReflectionCount > 0)
         if self.nlos_paths is not None and len(self.nlos_paths) > 0:
-            nlos_reflection_counts = self.nlos_paths['ReflectionCount'].values
-            unique_nlos_ref_counts = sorted(set(nlos_reflection_counts))
+            nee_reflection_counts = self.nlos_paths['ReflectionCount'].values
+            unique_nee_ref_counts = sorted(set(nee_reflection_counts))
             
-            # Calculate NLoS powers
+            # Calculate NEE NLoS powers
             original_path_data = self.path_data
             self.path_data = self.nlos_paths
-            nlos_powers = super().calculate_path_powers()
+            nee_powers = super().calculate_path_powers()
             self.path_data = original_path_data
             
-            for ref_count in unique_nlos_ref_counts:
+            for ref_count in unique_nee_ref_counts:
                 if ref_count > 0:  # Skip LoS (already handled above)
-                    mask = nlos_reflection_counts == ref_count
-                    total_power = nlos_powers[mask].sum() if len(nlos_powers) > 0 else 0.0
+                    mask = nee_reflection_counts == ref_count
+                    total_power = nee_powers[mask].sum() if len(nee_powers) > 0 else 0.0
                     path_num = np.sum(mask)
                     reflection_stats.append((ref_count, path_num, total_power))
 
@@ -1211,7 +1481,10 @@ class CIRCalculatorWithLoS(CIRCalculator):
         ax6.set_xlabel('Number of Reflections')
         ax6.set_ylabel('Number of Paths')
         ax6_twin.set_ylabel('Total Received Power (W)')
-        ax6.set_title('Path Statistics by Reflection Count')
+        title = 'Path Statistics by Reflection Count'
+        if self.has_nee_paths:
+            title += '\n(LoS Formula + NEE NLoS)'
+        plt.title(title, fontsize=10)
         ax6.set_xticks(x_pos)
         ax6.set_xticklabels(ref_counts)
         ax6.legend(loc='upper left')
@@ -1522,9 +1795,12 @@ QUALITY RATING:
 
     def plot_los_nlos_comparison(self, save_path=None):
         """
-        Enhanced LoS vs NLoS comparison with comprehensive analysis
+        Enhanced LoS vs NEE NLoS comparison with comprehensive analysis
         """
-        print("Creating enhanced LoS vs NLoS comparison...")
+        if self.has_nee_paths:
+            print("Creating enhanced LoS vs NEE NLoS comparison...")
+        else:
+            print("Creating enhanced LoS vs NLoS comparison...")
 
         # Ensure data is available
         if self.los_geometric_data is None:
@@ -1541,24 +1817,29 @@ QUALITY RATING:
         analysis = self.analyze_los_nlos_contribution()
         los_powers = self.calculate_los_powers_formula() if self.los_paths is not None else np.array([])
         
-        # Calculate NLoS powers
-        nlos_powers = np.array([])
+        # Calculate NEE NLoS powers
+        nee_powers = np.array([])
         if self.nlos_paths is not None and len(self.nlos_paths) > 0:
             original_path_data = self.path_data
             self.path_data = self.nlos_paths
-            nlos_powers = super().calculate_path_powers()
+            nee_powers = super().calculate_path_powers()
             self.path_data = original_path_data
 
         # 1. Power Distribution Comparison
         ax1 = plt.subplot(3, 2, 1)
         if len(los_powers) > 0:
-            ax1.hist(los_powers, bins=30, alpha=0.7, color='red', label='LoS Powers', density=True)
-        if len(nlos_powers) > 0:
-            ax1.hist(nlos_powers, bins=30, alpha=0.7, color='blue', label='NLoS Powers', density=True)
+            ax1.hist(los_powers, bins=30, alpha=0.7, color='red', label='LoS Powers (Formula)', density=True)
+        if len(nee_powers) > 0:
+            nee_label = 'NEE NLoS Powers'
+            if self.path_length_recalculated:
+                nee_label += ' (Recalc.)'
+            ax1.hist(nee_powers, bins=30, alpha=0.7, color='blue', label=nee_label, density=True)
         
         ax1.set_xlabel('Received Power (W)')
         ax1.set_ylabel('Probability Density')
-        ax1.set_title('Power Distribution: LoS vs NLoS')
+        title = 'Power Distribution: LoS vs '
+        title += 'NEE NLoS' if self.has_nee_paths else 'NLoS'
+        ax1.set_title(title)
         ax1.set_yscale('log')
         ax1.legend()
         ax1.grid(True, alpha=0.3)
@@ -1567,17 +1848,19 @@ QUALITY RATING:
         ax2 = plt.subplot(3, 2, 2)
         categories = ['Path Count', 'Total Power (mW)']
         los_values = [analysis['los_paths_count'], analysis['los_total_power_W'] * 1000]
-        nlos_values = [analysis['nlos_paths_count'], analysis['nlos_total_power_W'] * 1000]
+        nee_values = [analysis['nlos_paths_count'], analysis['nlos_total_power_W'] * 1000]
         
         x = np.arange(len(categories))
         width = 0.35
         
-        bars1 = ax2.bar(x - width/2, los_values, width, label='LoS', alpha=0.7, color='red')
-        bars2 = ax2.bar(x + width/2, nlos_values, width, label='NLoS', alpha=0.7, color='blue')
+        bars1 = ax2.bar(x - width/2, los_values, width, label='LoS (Formula)', alpha=0.7, color='red')
+        nee_bar_label = 'NEE NLoS' if self.has_nee_paths else 'NLoS'
+        bars2 = ax2.bar(x + width/2, nee_values, width, label=nee_bar_label, alpha=0.7, color='blue')
         
         ax2.set_xlabel('Metrics')
         ax2.set_ylabel('Value')
-        ax2.set_title('LoS vs NLoS: Count and Power Comparison')
+        title = f'LoS vs {nee_bar_label}: Count and Power Comparison'
+        ax2.set_title(title)
         ax2.set_xticks(x)
         ax2.set_xticklabels(categories)
         ax2.legend()
@@ -1596,13 +1879,19 @@ QUALITY RATING:
             distances_los = self.los_geometric_data['distances_m']
             ax3.scatter(distances_los, los_powers, alpha=0.8, color='red', s=50, label='LoS (Formula)')
         
-        if len(nlos_powers) > 0 and self.nlos_paths is not None:
-            distances_nlos = self.nlos_paths['PathLength_m']
-            ax3.scatter(distances_nlos, nlos_powers, alpha=0.5, color='blue', s=20, label='NLoS (Traced)')
+        if len(nee_powers) > 0 and self.nlos_paths is not None:
+            distances_nee = self.nlos_paths['PathLength_m']
+            nee_scatter_label = 'NEE NLoS (Traced)'
+            if self.path_length_recalculated:
+                nee_scatter_label = 'NEE NLoS (Recalc.)'
+            ax3.scatter(distances_nee, nee_powers, alpha=0.5, color='blue', s=20, label=nee_scatter_label)
         
         ax3.set_xlabel('Distance/Path Length (m)')
         ax3.set_ylabel('Received Power (W)')
-        ax3.set_title('Distance vs Power: LoS Formula vs NLoS Tracing')
+        title = 'Distance vs Power: LoS Formula vs '
+        title += 'NEE NLoS' if self.has_nee_paths else 'NLoS'
+        title += ' Tracing'
+        ax3.set_title(title)
         ax3.set_yscale('log')
         ax3.legend()
         ax3.grid(True, alpha=0.3)
@@ -1613,30 +1902,36 @@ QUALITY RATING:
             los_emission_deg = self.los_geometric_data['emission_angles_deg']
             los_reception_deg = self.los_geometric_data['reception_angles_deg']
             ax4.scatter(los_emission_deg, los_reception_deg, alpha=0.8, color='red', s=50, 
-                       label='LoS (Theoretical)', marker='o')
+                       label='LoS (Formula)', marker='o')
         
         if self.nlos_paths is not None and len(self.nlos_paths) > 0:
-            nlos_emission_deg = np.degrees(self.nlos_paths['EmissionAngle_rad'])
-            nlos_reception_deg = np.degrees(self.nlos_paths['ReceptionAngle_rad'])
-            ax4.scatter(nlos_emission_deg, nlos_reception_deg, alpha=0.3, color='blue', s=10, 
-                       label='NLoS (Traced)', marker='.')
+            nee_emission_deg = np.degrees(self.nlos_paths['EmissionAngle_rad'])
+            nee_reception_deg = np.degrees(self.nlos_paths['ReceptionAngle_rad'])
+            nee_angle_label = 'NEE NLoS (Traced)' if self.has_nee_paths else 'NLoS (Traced)'
+            ax4.scatter(nee_emission_deg, nee_reception_deg, alpha=0.3, color='blue', s=10, 
+                       label=nee_angle_label, marker='.')
         
         ax4.set_xlabel('Emission Angle (degrees)')
         ax4.set_ylabel('Reception Angle (degrees)')
-        ax4.set_title('Angle Distribution: LoS vs NLoS')
+        title = 'Angle Distribution: LoS vs '
+        title += 'NEE NLoS' if self.has_nee_paths else 'NLoS'
+        ax4.set_title(title)
         ax4.legend()
         ax4.grid(True, alpha=0.3)
 
         # 5. Power Ratio Analysis
         ax5 = plt.subplot(3, 2, 5)
-        labels = ['LoS Power', 'NLoS Power']
+        pie_labels = ['LoS Power', 'NEE NLoS Power' if self.has_nee_paths else 'NLoS Power']
         sizes = [analysis['los_power_ratio'], analysis['nlos_power_ratio']]
         colors = ['lightcoral', 'lightblue']
         
         if sum(sizes) > 0:
-            wedges, texts, autotexts = ax5.pie(sizes, labels=labels, colors=colors, 
+            wedges, texts, autotexts = ax5.pie(sizes, labels=pie_labels, colors=colors, 
                                               autopct='%1.1f%%', startangle=90)
-            ax5.set_title('Power Contribution Ratio')
+            title = 'Power Contribution Ratio'
+            if self.has_nee_paths:
+                title += '\n[NEE Data Mode]'
+            ax5.set_title(title)
         else:
             ax5.text(0.5, 0.5, 'No Power Data', ha='center', va='center', transform=ax5.transAxes)
             ax5.set_title('Power Contribution Ratio')
@@ -1645,8 +1940,11 @@ QUALITY RATING:
         ax6 = plt.subplot(3, 2, 6)
         ax6.axis('off')
         
+        nlos_method_name = 'NEE NLoS' if self.has_nee_paths else 'NLoS'
+        path_recalc_note = ' (Recalculated)' if self.path_length_recalculated else ''
+        
         summary_text = f"""
-LoS vs NLoS COMPARISON SUMMARY
+LoS vs {nlos_method_name} COMPARISON SUMMARY
 
 LoS (Formula-based):
 • Paths: {analysis['los_paths_count']:,}
@@ -1654,16 +1952,24 @@ LoS (Formula-based):
 • Method: Theoretical calculation
 • Accuracy: High for direct paths
 
-NLoS (Ray-tracing):
+{nlos_method_name} (Ray-tracing):
 • Paths: {analysis['nlos_paths_count']:,}
 • Power: {analysis['nlos_total_power_W']:.2e} W ({analysis['nlos_power_ratio']*100:.1f}%)
-• Method: Path tracing simulation
+• Method: Path tracing simulation{path_recalc_note}
 • Accuracy: High for multipath
 
 MIXED MODE BENEFITS:
 ✓ Computational efficiency
 ✓ Physical accuracy
-✓ Complete channel modeling
+✓ Complete channel modeling"""
+        
+        if self.has_nee_paths:
+            summary_text += f"""
+
+NEE ENHANCEMENTS:
+✓ Only paths reaching light sources
+✓ Improved path length accuracy
+✓ Multi-threaded processing
 """
         
         ax6.text(0.05, 0.95, summary_text, transform=ax6.transAxes, fontsize=10,
@@ -1941,25 +2247,30 @@ MIXED MODE BENEFITS:
             evaluation_results (dict): Evaluation results dictionary
             output_path (str): Path to save the JSON file
         """
+        def convert_to_json_compatible(obj):
+            """Recursively convert numpy/pandas types to JSON-compatible types"""
+            if isinstance(obj, dict):
+                return {key: convert_to_json_compatible(value) for key, value in obj.items()}
+            elif isinstance(obj, (list, tuple)):
+                return [convert_to_json_compatible(item) for item in obj]
+            elif isinstance(obj, np.ndarray):
+                return obj.tolist()
+            elif isinstance(obj, (np.integer, np.int64, np.int32, np.int16, np.int8)):
+                return int(obj)
+            elif isinstance(obj, (np.floating, np.float64, np.float32, np.float16)):
+                return float(obj)
+            elif isinstance(obj, np.bool_):
+                return bool(obj)
+            elif isinstance(obj, (pd.Series, pd.DataFrame)):
+                return obj.to_dict()
+            elif hasattr(obj, 'item'):  # Handle numpy scalars
+                return obj.item()
+            else:
+                return obj
+
         try:
-            # Convert numpy arrays to lists for JSON serialization
-            json_results = {}
-            for key, value in evaluation_results.items():
-                if isinstance(value, dict):
-                    json_results[key] = {}
-                    for sub_key, sub_value in value.items():
-                        if isinstance(sub_value, np.ndarray):
-                            json_results[key][sub_key] = sub_value.tolist()
-                        elif isinstance(sub_value, (np.integer, np.floating)):
-                            json_results[key][sub_key] = float(sub_value)
-                        else:
-                            json_results[key][sub_key] = sub_value
-                elif isinstance(value, np.ndarray):
-                    json_results[key] = value.tolist()
-                elif isinstance(value, (np.integer, np.floating)):
-                    json_results[key] = float(value)
-                else:
-                    json_results[key] = value
+            # Convert evaluation results to JSON-compatible format
+            json_results = convert_to_json_compatible(evaluation_results)
 
             with open(output_path, 'w', encoding='utf-8') as f:
                 json.dump(json_results, f, indent=2, ensure_ascii=False)
@@ -2248,6 +2559,13 @@ def main():
     """
     print("🚀 CIR Calculator with LoS Formula")
     print("="*60)
+    
+    # Performance optimization options
+    print("\n⚡ Performance Optimization Settings:")
+    print("  • Multi-threading threshold: 100+ paths")
+    print("  • Optimized distance calculations") 
+    print("  • Progress tracking for large datasets")
+    print("  • Memory-efficient processing")
 
     # Get current directory and find CSV files
     current_dir = Path.cwd()
@@ -2351,6 +2669,11 @@ def main():
             print(f"  - CIRResult/results_{csv_file.stem}/")
 
     print("\n✅ All files processed successfully!")
+    print("\n🔧 NEE (Next Event Estimation) Support:")
+    print("   • Enhanced data processing for light paths reaching sources")
+    print("   • Path length recalculation based on vertex coordinates")
+    print("   • Multi-threading optimization for large datasets")  
+    print("   • Improved visualization with NEE data labeling")
 
 
 if __name__ == "__main__":
