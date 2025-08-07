@@ -775,24 +775,12 @@ class CIRCalculatorWithLoS(CIRCalculator):
 
     def calculate_pd_parameters(self):
         """
-        Calculate PD position and normal vector from configuration or available path data
-        No longer dependent on LoS paths existence
+        Calculate PD position and normal vector from available path data or configuration
+        Priority: BasePosition data > configuration file > default values
         """
-        # Try to get PD parameters from configuration first
-        if self.pd_config and 'photodetectors' in self.pd_config and len(self.pd_config['photodetectors']) > 0:
-            pd_config_data = self.pd_config['photodetectors'][0]
-            if 'position' in pd_config_data and 'normal_vector' in pd_config_data:
-                self.pd_position = np.array(pd_config_data['position'])
-                self.pd_normal = np.array(pd_config_data['normal_vector'])
-                
-                print("🧮 Using PD parameters from configuration:")
-                print(f"   PD position: [{self.pd_position[0]:.3f}, {self.pd_position[1]:.3f}, {self.pd_position[2]:.3f}]")
-                print(f"   PD normal: [{self.pd_normal[0]:.3f}, {self.pd_normal[1]:.3f}, {self.pd_normal[2]:.3f}]")
-                return
-        
-        # Fallback: calculate from available path data (any path will do)
+        # First priority: calculate from available path data (BasePosition_X/Y/Z)
         if self.path_data is not None and len(self.path_data) > 0:
-            print("🧮 Calculating PD parameters from available path data...")
+            print("🧮 Using PD parameters from BasePosition data (highest priority)...")
             
             # Use first available path for PD parameter calculation
             first_path = self.path_data.iloc[0]
@@ -826,13 +814,25 @@ class CIRCalculatorWithLoS(CIRCalculator):
                 # Fallback to default normal if vertex data not available
                 self.pd_normal = np.array([0.0, 0.0, 1.0])
             
-            print(f"✅ Calculated PD parameters:")
+            print(f"✅ Using PD parameters from BasePosition data:")
             print(f"   PD position: [{self.pd_position[0]:.3f}, {self.pd_position[1]:.3f}, {self.pd_position[2]:.3f}]")
             print(f"   PD normal: [{self.pd_normal[0]:.3f}, {self.pd_normal[1]:.3f}, {self.pd_normal[2]:.3f}]")
             return
+        
+        # Second priority: try to get PD parameters from configuration file
+        if self.pd_config and 'photodetectors' in self.pd_config and len(self.pd_config['photodetectors']) > 0:
+            pd_config_data = self.pd_config['photodetectors'][0]
+            if 'position' in pd_config_data and 'normal_vector' in pd_config_data:
+                self.pd_position = np.array(pd_config_data['position'])
+                self.pd_normal = np.array(pd_config_data['normal_vector'])
+                
+                print("🧮 Using PD parameters from configuration file (fallback):")
+                print(f"   PD position: [{self.pd_position[0]:.3f}, {self.pd_position[1]:.3f}, {self.pd_position[2]:.3f}]")
+                print(f"   PD normal: [{self.pd_normal[0]:.3f}, {self.pd_normal[1]:.3f}, {self.pd_normal[2]:.3f}]")
+                return
             
         # Last resort: use default values
-        print("⚠️  No path data available, using default PD parameters")
+        print("⚠️  No path data or configuration available, using default PD parameters")
         self.pd_position = np.array([0.0, 0.0, 0.0])
         self.pd_normal = np.array([0.0, 0.0, 1.0])
     def calculate_los_powers_formula(self, debug=True) -> np.ndarray:
