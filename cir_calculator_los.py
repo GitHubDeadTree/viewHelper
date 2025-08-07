@@ -488,7 +488,7 @@ class CIRCalculatorWithLoS(CIRCalculator):
         self.light_source_config = self.light_source_manager.load_or_create_config()
 
         # Storage for separated paths
-        self.los_paths = None
+        # Note: los_paths from CSV are no longer used for calculation (pure theoretical LoS instead)
         self.nlos_paths = None
         self.pd_positions = None
         self.pd_normals = None
@@ -803,17 +803,18 @@ class CIRCalculatorWithLoS(CIRCalculator):
             raise ValueError(f"Path length calculation failed: {e}")
     def separate_los_nlos_paths(self):
         """
-        Separate Line-of-Sight and Non-Line-of-Sight paths based on reflection count\n        Enhanced with NEE path filtering for NLoS paths
+        Process NLoS paths with NEE filtering
+        Note: LoS paths are now calculated using pure theoretical formulas, independent of CSV data
         """
         if self.path_data is None:
-            print("❌ No path data available for separation")
+            print("❌ No path data available for NLoS path processing")
             return
 
-        # Separate paths based on reflection count
+        # Count LoS paths in CSV data for reporting (not used for calculation)
         los_mask = self.path_data['ReflectionCount'] == 0
         nlos_mask = self.path_data['ReflectionCount'] > 0
 
-        self.los_paths = self.path_data[los_mask].copy()
+        csv_los_paths = self.path_data[los_mask].copy()  # For reporting only
         
         # NLoS paths: filter to only include NEE paths if NEE data is available
         nlos_candidates = self.path_data[nlos_mask].copy()
@@ -835,12 +836,12 @@ class CIRCalculatorWithLoS(CIRCalculator):
             self.nlos_paths = nlos_candidates
             print(f"   Using all NLoS paths: {len(self.nlos_paths)} paths")
 
-        print(f"📊 Path separation results:")
-        print(f"   LoS paths (ReflectionCount=0): {len(self.los_paths)}")
+        print(f"📊 NLoS path processing results:")
+        print(f"   CSV LoS paths (ReflectionCount=0): {len(csv_los_paths)} [Not used - theoretical calculation preferred]")
         nlos_label = f"   NEE NLoS paths (ReflectionCount>0)" if self.has_nee_paths else f"   NLoS paths (ReflectionCount>0)"
         nlos_count = len(self.nlos_paths) if self.nlos_paths is not None else 0
-        print(f"{nlos_label}: {nlos_count}")
-        print(f"   Total paths: {len(self.path_data)}")
+        print(f"{nlos_label}: {nlos_count} [Used for ray-tracing calculations]")
+        print(f"   Total CSV paths: {len(self.path_data)}")
         
         # Enhanced NEE statistics
         if self.has_nee_paths and self.nlos_paths is not None and len(self.nlos_paths) > 0:
@@ -849,8 +850,7 @@ class CIRCalculatorWithLoS(CIRCalculator):
                 nee_nlos = len(self.nlos_paths)
                 print(f"   NEE filtering efficiency: {nee_nlos}/{total_nlos} ({nee_nlos/total_nlos*100:.1f}%) NLoS paths are NEE paths")
 
-        if len(self.los_paths) == 0:
-            print("⚠️  Warning: No LoS paths found in data")
+        print("📊 LoS calculation: Pure theoretical formulas (independent of CSV data)")
         if self.nlos_paths is None or len(self.nlos_paths) == 0:
             warning_msg = "⚠️  Warning: No NEE NLoS paths found in data" if self.has_nee_paths else "⚠️  Warning: No NLoS paths found in data"
             print(warning_msg)
@@ -920,17 +920,12 @@ class CIRCalculatorWithLoS(CIRCalculator):
         self.pd_normal = np.array([0.0, 0.0, 1.0])
     def calculate_los_powers_formula(self, debug=True) -> np.ndarray:
         """
-        Calculate LoS path powers using theoretical formulas
-        Enhanced to also store geometric data for visualization
+        Calculate LoS path powers using pure theoretical formulas
+        Independent of CSV path data - uses only LED/PD configuration
         Returns:
             np.ndarray: Array of LoS received powers
         """
         if self.los_powers is not None and len(self.los_powers) > 0:
-            return self.los_powers
-
-        if self.los_paths is None or len(self.los_paths) == 0:
-            print("❌ No LoS paths available for formula calculation")
-            self.los_powers = np.array([])  # Ensure los_powers is set to empty array
             return self.los_powers
 
         if not hasattr(self, 'pd_position') or not hasattr(self, 'pd_normal'):
@@ -938,7 +933,7 @@ class CIRCalculatorWithLoS(CIRCalculator):
             self.los_powers = np.array([])  # Ensure los_powers is set to empty array
             return self.los_powers
 
-        print("🧮 Calculating LoS powers using theoretical formulas...")
+        print("🧮 Calculating LoS powers using pure theoretical formulas (independent of CSV data)...")
 
         # 调试日志文件
         debug_file = None
@@ -1087,11 +1082,13 @@ class CIRCalculatorWithLoS(CIRCalculator):
 
         all_powers = []
 
-        # 1. Calculate LoS powers using formula
-        if self.los_paths is not None and len(self.los_paths) > 0:
-            los_powers = self.calculate_los_powers_formula()
+        # 1. Always calculate LoS powers using theoretical formula (independent of CSV data)
+        los_powers = self.calculate_los_powers_formula()
+        if len(los_powers) > 0:
             all_powers.extend(los_powers)
-            print(f"   LoS paths: {len(los_powers)} calculated using formula")
+            print(f"   LoS paths: {len(los_powers)} calculated using theoretical formula")
+        else:
+            print("   LoS paths: 0 (no valid LED-PD configuration)")
 
         # 2. Calculate NLoS powers using original path tracing method
         if self.nlos_paths is not None and len(self.nlos_paths) > 0:
@@ -1128,11 +1125,13 @@ class CIRCalculatorWithLoS(CIRCalculator):
 
         all_delays = []
 
-        # 1. Calculate LoS delays using formula
-        if self.los_paths is not None and len(self.los_paths) > 0:
-            los_delays = self.calculate_los_delays()
+        # 1. Always calculate LoS delays using theoretical formula (independent of CSV data)
+        los_delays = self.calculate_los_delays()
+        if len(los_delays) > 0:
             all_delays.extend(los_delays)
-            print(f"   LoS delays: {len(los_delays)} calculated using formula")
+            print(f"   LoS delays: {len(los_delays)} calculated using theoretical formula")
+        else:
+            print("   LoS delays: 0 (no valid LED-PD configuration)")
 
         # 2. Calculate NLoS delays using original path tracing method
         if self.nlos_paths is not None and len(self.nlos_paths) > 0:
@@ -1176,17 +1175,16 @@ class CIRCalculatorWithLoS(CIRCalculator):
             'nlos_mean_power_W': 0.0
         }
 
-        # LoS analysis
-        if self.los_paths is not None and len(self.los_paths) > 0:
-            los_powers = self.calculate_los_powers_formula()
-            if los_powers is not None and len(los_powers) > 0:
-                results['los_paths_count'] = len(los_powers)
-                results['los_total_power_W'] = los_powers.sum()
-                results['los_mean_power_W'] = los_powers.mean()
-            else:
-                results['los_paths_count'] = 0
-                results['los_total_power_W'] = 0.0
-                results['los_mean_power_W'] = 0.0
+        # LoS analysis - always calculate using theoretical formula
+        los_powers = self.calculate_los_powers_formula()
+        if los_powers is not None and len(los_powers) > 0:
+            results['los_paths_count'] = len(los_powers)
+            results['los_total_power_W'] = los_powers.sum()
+            results['los_mean_power_W'] = los_powers.mean()
+        else:
+            results['los_paths_count'] = 0
+            results['los_total_power_W'] = 0.0
+            results['los_mean_power_W'] = 0.0
 
         # NLoS analysis
         if self.nlos_paths is not None and len(self.nlos_paths) > 0:
@@ -1408,14 +1406,14 @@ class CIRCalculatorWithLoS(CIRCalculator):
         # 4. Power vs Path Length (Separated LoS and NEE NLoS)
         ax4 = plt.subplot(3, 2, 4)
         
-        # Plot LoS data if available
-        if (self.los_paths is not None and len(self.los_paths) > 0 and 
-            self.los_powers is not None and len(self.los_powers) > 0):
-            # Use euclidean distance instead of path tracing distance
+        # Plot LoS data if available (using theoretical calculation)
+        if (self.los_powers is not None and len(self.los_powers) > 0):
+            # Use euclidean distance calculated from LED/PD positions
             los_euclidean_distance = self.get_los_euclidean_distance()
-            plt.scatter([los_euclidean_distance], self.los_powers,
-                       alpha=0.8, s=100, c='red', marker='^',
-                       label=f'LoS (Formula)', zorder=5)
+            if los_euclidean_distance > 0:
+                plt.scatter([los_euclidean_distance], self.los_powers,
+                           alpha=0.8, s=100, c='red', marker='^',
+                           label=f'LoS (Formula)', zorder=5)
         
         # Plot NEE NLoS data if available
         if self.nlos_paths is not None and len(self.nlos_paths) > 0:
@@ -1529,10 +1527,10 @@ class CIRCalculatorWithLoS(CIRCalculator):
         ax6 = plt.subplot(3, 2, 6)
         reflection_stats = []
         
-        # Handle LoS paths (ReflectionCount = 0)
-        if self.los_paths is not None and len(self.los_paths) > 0:
-            los_count = len(self.los_paths)
-            los_power = self.los_powers.sum() if self.los_powers is not None else 0.0
+        # Handle LoS paths (theoretical calculation)
+        if self.los_powers is not None and len(self.los_powers) > 0:
+            los_count = len(self.los_powers)  # Number of theoretical LoS paths
+            los_power = self.los_powers.sum()
             reflection_stats.append((0, los_count, los_power))
         
         # Handle NEE NLoS paths (ReflectionCount > 0)
@@ -1898,7 +1896,7 @@ QUALITY RATING:
 
         # Get analysis data
         analysis = self.analyze_los_nlos_contribution()
-        los_powers = self.calculate_los_powers_formula() if self.los_paths is not None else np.array([])
+        los_powers = self.calculate_los_powers_formula()  # Always calculate using theoretical formula
         
         # Calculate NEE NLoS powers
         nee_powers = np.array([])
