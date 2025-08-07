@@ -576,7 +576,7 @@ class CIRCalculatorWithLoS(CIRCalculator):
         # Store original lengths for comparison
         self.path_data['OriginalPathLength_m'] = original_lengths
         
-        # Statistics
+        # Statistics before filtering
         length_diff = recalculated_lengths - original_lengths
         avg_diff_percent = (length_diff / original_lengths * 100).mean()
         
@@ -585,17 +585,85 @@ class CIRCalculatorWithLoS(CIRCalculator):
         print(f"   Max difference: {length_diff.max():.3f}m")
         print(f"   Min difference: {length_diff.min():.3f}m")
         
+        # Filter out paths shorter than LoS distance
+        self._filter_paths_by_los_distance()
+        
         self.path_length_recalculated = True
+    
+    def _filter_paths_by_los_distance(self):
+        """
+        Filter out paths with distance shorter than LoS euclidean distance
+        """
+        # Ensure PD parameters are available first
+        if not hasattr(self, 'pd_position'):
+            # Calculate PD parameters from available path data
+            if self.path_data is not None and len(self.path_data) > 0:
+                first_path = self.path_data.iloc[0]
+                self.pd_position = np.array([
+                    first_path['BasePosition_X'],
+                    first_path['BasePosition_Y'],
+                    first_path['BasePosition_Z']
+                ])
+            else:
+                print("⚠️  Cannot determine PD position for LoS distance filtering")
+                return
+        
+        # Calculate LoS euclidean distance
+        los_distance = self.get_los_euclidean_distance()
+        
+        if los_distance <= 0:
+            print("⚠️  Cannot determine LoS distance, skipping distance filtering")
+            return
+            
+        print(f"📏 Filtering paths by LoS distance ({los_distance:.3f} m)...")
+        
+        # Only filter NLoS paths (ReflectionCount > 0), keep all LoS paths (ReflectionCount = 0)
+        original_count = len(self.path_data)
+        
+        # Create mask: Keep LoS paths + NLoS paths longer than LoS distance
+        los_mask = self.path_data['ReflectionCount'] == 0  # Always keep LoS paths
+        nlos_distance_mask = (self.path_data['ReflectionCount'] > 0) & (self.path_data['PathLength_m'] >= los_distance)
+        valid_mask = los_mask | nlos_distance_mask
+        
+        # Apply filter
+        self.path_data = self.path_data[valid_mask].reset_index(drop=True)
+        
+        filtered_count = len(self.path_data)
+        removed_count = original_count - filtered_count
+        
+        # Count LoS and NLoS paths separately for better reporting
+        los_count = len(self.path_data[self.path_data['ReflectionCount'] == 0])
+        nlos_count = len(self.path_data[self.path_data['ReflectionCount'] > 0])
+        
+        if removed_count > 0:
+            print(f"   ⚠️  Filtered out {removed_count} NLoS paths shorter than LoS distance")
+            print(f"   ✅ Remaining paths: {filtered_count} total (LoS: {los_count}, NLoS: {nlos_count})")
+            print(f"   ✅ Kept {filtered_count/original_count*100:.1f}% of original paths")
+        else:
+            print(f"   ✅ All NLoS paths are longer than LoS distance")
+            print(f"   ✅ Total paths: {filtered_count} (LoS: {los_count}, NLoS: {nlos_count})")
     
     def _recalculate_paths_sequential(self):
         """
-        Recalculate path lengths sequentially
+        Recalculate path lengths sequentially, discarding paths with calculation errors
         """
         recalculated_lengths = []
+        valid_indices = []
+        discarded_count = 0
         
         for idx, row in self.path_data.iterrows():
-            length = self._calculate_single_path_length(row)
-            recalculated_lengths.append(length)
+            try:
+                length = self._calculate_single_path_length(row)
+                recalculated_lengths.append(length)
+                valid_indices.append(idx)
+            except Exception as e:
+                discarded_count += 1
+                print(f"   Discarded path {idx}: {e}")
+        
+        if discarded_count > 0:
+            print(f"   ⚠️  Discarded {discarded_count} paths due to calculation errors")
+            # Update path_data to only include valid paths
+            self.path_data = self.path_data.loc[valid_indices].reset_index(drop=True)
             
         return np.array(recalculated_lengths)
     
@@ -644,11 +712,28 @@ class CIRCalculatorWithLoS(CIRCalculator):
                         print(f"   Progress: {completed_count}/{total_paths} ({progress:.1f}%)")
                         
                 except Exception as exc:
-                    print(f'Path {idx} generated an exception: {exc}')
-                    results[idx] = path_rows[idx]['PathLength_m']  # Fall back to original
+                    print(f'   Discarded path {idx}: {exc}')
+                    results[idx] = None  # Mark for removal instead of fallback
                     completed_count += 1
         
-        return np.array(results)
+        # Filter out failed calculations and update path_data accordingly
+        valid_indices = []
+        valid_lengths = []
+        discarded_count = 0
+        
+        for idx, result in enumerate(results):
+            if result is not None:
+                valid_indices.append(idx)
+                valid_lengths.append(result)
+            else:
+                discarded_count += 1
+        
+        if discarded_count > 0:
+            print(f"   ⚠️  Discarded {discarded_count} paths due to calculation errors")
+            # Update path_data to only include valid paths
+            self.path_data = self.path_data.iloc[valid_indices].reset_index(drop=True)
+            
+        return np.array(valid_lengths)
     
     def _calculate_single_path_length(self, path_row):
         """
@@ -698,26 +783,24 @@ class CIRCalculatorWithLoS(CIRCalculator):
                     total_length += segment_length
                     current_pos = vertex_pos
             
-            # Final segment to light source (if position is available)
-            if all(col in path_row.index for col in ['LightSourcePosition_X', 'LightSourcePosition_Y', 'LightSourcePosition_Z']):
-                light_source_pos = np.array([
-                    path_row['LightSourcePosition_X'],
-                    path_row['LightSourcePosition_Y'],
-                    path_row['LightSourcePosition_Z']
-                ])
+            # Final segment to light source (required for calculation)
+            if not all(col in path_row.index for col in ['LightSourcePosition_X', 'LightSourcePosition_Y', 'LightSourcePosition_Z']):
+                raise ValueError("Missing light source position data - cannot calculate path length")
                 
-                final_segment = np.linalg.norm(light_source_pos - current_pos)
-                total_length += final_segment
-            else:
-                # Fallback: use original PathLength_m if light source position not available
-                return path_row['PathLength_m']
+            light_source_pos = np.array([
+                path_row['LightSourcePosition_X'],
+                path_row['LightSourcePosition_Y'],
+                path_row['LightSourcePosition_Z']
+            ])
+            
+            final_segment = np.linalg.norm(light_source_pos - current_pos)
+            total_length += final_segment
                 
             return total_length
             
         except Exception as e:
-            # Fallback to original length if calculation fails
-            print(f"Warning: Path length calculation failed for path, using original: {e}")
-            return path_row['PathLength_m']
+            # Raise exception to discard this path - no fallback to original length
+            raise ValueError(f"Path length calculation failed: {e}")
     def separate_los_nlos_paths(self):
         """
         Separate Line-of-Sight and Non-Line-of-Sight paths based on reflection count\n        Enhanced with NEE path filtering for NLoS paths
