@@ -32,6 +32,7 @@ import datetime
 import concurrent.futures
 from concurrent.futures import ThreadPoolExecutor
 import multiprocessing as mp
+import shutil
 
 # Import the original CIR Calculator
 from cir_calculator import CIRCalculator
@@ -589,6 +590,147 @@ class CIRCalculatorWithLoS(CIRCalculator):
         self._filter_paths_by_los_distance()
         
         self.path_length_recalculated = True
+        
+        # Write back recalculated lengths for NEE paths to the original CSV
+        try:
+            self.write_back_recalculated_lengths_to_csv(only_nee=True, backup=True)
+        except Exception as e:
+            print(f"⚠️  Failed to write back recalculated NEE path lengths to CSV: {e}")
+
+    def _build_match_key(self, df: pd.DataFrame) -> pd.Series:
+        """
+        Build a robust string key for matching rows across dataframes using
+        a set of stable numeric columns. Floats are rounded to reduce tiny
+        numeric differences.
+
+        Returns:
+            pd.Series: Series of string keys
+        """
+        # Candidate columns in priority order
+        candidate_groups = [
+            ['BasePosition_X', 'BasePosition_Y', 'BasePosition_Z'],
+            ['LightSourcePosition_X', 'LightSourcePosition_Y', 'LightSourcePosition_Z'],
+            ['Vertex1_X', 'Vertex1_Y', 'Vertex1_Z'],
+            ['Vertex2_X', 'Vertex2_Y', 'Vertex2_Z'],
+            ['EmissionAngle_rad', 'ReceptionAngle_rad'],
+            ['ReflectionCount'],
+            ['IsNEEPath']
+        ]
+
+        cols: List[str] = []
+        for group in candidate_groups:
+            available = [c for c in group if c in df.columns]
+            if len(available) == len(group):
+                cols.extend(available)
+
+        if not cols:
+            # Fallback to all numeric columns
+            cols = [c for c in df.columns if np.issubdtype(df[c].dtype, np.number)]
+
+        def to_key_row(row):
+            parts = []
+            for c in cols:
+                v = row[c]
+                if pd.isna(v):
+                    parts.append('nan')
+                elif isinstance(v, (float, np.floating)):
+                    parts.append(f"{float(v):.9f}")
+                elif isinstance(v, (int, np.integer)):
+                    parts.append(str(int(v)))
+                else:
+                    parts.append(str(v))
+            return '|'.join(parts)
+
+        return df.apply(to_key_row, axis=1)
+
+    def write_back_recalculated_lengths_to_csv(self, only_nee: bool = True, backup: bool = True, output_path: Optional[str] = None) -> None:
+        """
+        Write back recalculated path lengths to the original CSV rows.
+
+        Args:
+            only_nee (bool): If True, update only rows where IsNEEPath == 1 when available.
+            backup (bool): If True, create a .bak backup of the original CSV before overwrite.
+            output_path (Optional[str]): If provided, write updated CSV to this path instead of in-place.
+        """
+        if self.path_data is None or len(self.path_data) == 0:
+            return
+
+        csv_path = Path(self.csv_file_path)
+        target_path = Path(output_path) if output_path else csv_path
+
+        # Load the original file preserving leading comment lines
+        original_text = None
+        comment_lines: List[str] = []
+        data_starts_at = 0
+        try:
+            with open(csv_path, 'r', encoding='utf-8') as f:
+                original_text = f.readlines()
+            for i, line in enumerate(original_text):
+                if line.startswith('#'):
+                    comment_lines.append(line)
+                else:
+                    data_starts_at = i
+                    break
+        except Exception:
+            # If we cannot safely parse comments, proceed without preserving them
+            comment_lines = []
+
+        # Read raw data without comments
+        raw_df = pd.read_csv(csv_path, comment='#')
+
+        # Build update dataframe (recalculated lengths already stored in self.path_data['PathLength_m'])
+        update_df = self.path_data.copy()
+        if only_nee and 'IsNEEPath' in update_df.columns:
+            update_df = update_df[update_df['IsNEEPath'] == 1].copy()
+
+        if len(update_df) == 0:
+            print("No NEE rows found for CSV write-back. Skipping.")
+            return
+
+        # Construct matching keys
+        raw_keys = self._build_match_key(raw_df)
+        upd_keys = self._build_match_key(update_df)
+        raw_df['__match_key__'] = raw_keys
+        update_df['__match_key__'] = upd_keys
+
+        # Create mapping from key to recalculated PathLength_m
+        # Drop duplicates keeping the last occurrence to avoid ambiguity
+        key_to_length = (update_df[['__match_key__', 'PathLength_m']]
+                         .dropna(subset=['__match_key__'])
+                         .drop_duplicates(subset=['__match_key__'], keep='last')
+                         .set_index('__match_key__')['PathLength_m'])
+
+        # Determine rows in raw that have a corresponding update
+        has_update_mask = raw_df['__match_key__'].isin(key_to_length.index)
+        matched_count = int(has_update_mask.sum())
+        if matched_count == 0:
+            print("⚠️  No matching rows found for CSV write-back. Keys may not align.")
+            # Clean temp column and exit
+            raw_df.drop(columns=['__match_key__'], inplace=True, errors='ignore')
+            return
+
+        # Apply updates
+        # Align lengths to raw_df row order using the key index
+        aligned_lengths = key_to_length.reindex(raw_df.loc[has_update_mask, '__match_key__']).values
+        raw_df.loc[has_update_mask, 'PathLength_m'] = aligned_lengths
+        raw_df.drop(columns=['__match_key__'], inplace=True, errors='ignore')
+
+        # Backup original
+        if backup and output_path is None:
+            try:
+                shutil.copy2(csv_path, csv_path.with_suffix(csv_path.suffix + '.bak'))
+            except Exception as e:
+                print(f"⚠️  Failed to create CSV backup: {e}")
+
+        # Write back preserving leading comments if available
+        try:
+            with open(target_path, 'w', encoding='utf-8') as f:
+                for line in comment_lines:
+                    f.write(line)
+            raw_df.to_csv(target_path, mode='a', index=False)
+            print(f"✅ Wrote back recalculated path lengths for {matched_count} row(s) to: {target_path}")
+        except Exception as e:
+            print(f"⚠️  Failed to write updated CSV: {e}")
     
     def _filter_paths_by_los_distance(self):
         """
@@ -1334,8 +1476,17 @@ class CIRCalculatorWithLoS(CIRCalculator):
         if (self.los_powers is not None and self.los_delays is not None and 
             len(self.los_powers) > 0 and len(self.los_delays) > 0):
             los_time_ns = self.los_delays * 1e9
-            plt.scatter(los_time_ns, self.los_powers, color='red', s=50, alpha=0.9, 
-                       label=f'LoS Components ({len(self.los_powers)})', zorder=5, marker='^')
+            # Align markers to the peak (top) of the CIR bin at each LoS delay
+            # instead of plotting only the standalone LoS power value.
+            try:
+                # Map each LoS delay to the nearest time bin and take the CIR value there
+                los_indices = np.array([int(np.argmin(np.abs(self.time_axis - d))) for d in self.los_delays])
+                los_peak_values = self.cir_discrete[los_indices]
+            except Exception:
+                # Fallback to original LoS powers if any issue occurs
+                los_peak_values = self.los_powers
+            plt.scatter(los_time_ns, los_peak_values, color='red', s=50, alpha=0.9, 
+                        label=f'LoS Components ({len(self.los_powers)})', zorder=5, marker='^')
             plt.legend()
             
         plt.xlabel('Time Delay (ns)')
