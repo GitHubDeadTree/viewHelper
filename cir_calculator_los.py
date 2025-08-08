@@ -504,6 +504,12 @@ class CIRCalculatorWithLoS(CIRCalculator):
         self.los_distances = None            # LoS distances
         self.los_geometric_data = None       # LoS geometric data\n        \n        # NEE data processing flags and storage\n        self.has_nee_paths = False\n        self.path_length_recalculated = False\n        self.nee_light_source_positions = None
 
+        # Cached normalized power partitions to ensure plotting/statistics consistency
+        self.last_combined_powers_norm = None
+        self.last_los_powers_norm = None
+        self.last_nlos_powers_norm = None
+        self.last_nlos_reflection_counts = None
+
         print(f"CIR Calculator with LoS initialized")
         print(f"   Light sources: {len(self.light_source_config['light_sources'])}")
         print(f"   Photodetectors: {len(self.pd_config['photodetectors'])}")
@@ -1220,41 +1226,56 @@ class CIRCalculatorWithLoS(CIRCalculator):
         Returns:
             np.ndarray: Combined array of all path powers
         """
-        print("🔄 Calculating path powers in mixed mode...")
+        print("🔄 Calculating path powers in mixed mode (unified normalization)...")
 
-        all_powers = []
+        # LoS (raw, unnormalized)
+        los_powers_raw = self.calculate_los_powers_formula()
 
-        # 1. Always calculate LoS powers using theoretical formula (independent of CSV data)
-        los_powers = self.calculate_los_powers_formula()
-        if len(los_powers) > 0:
-            all_powers.extend(los_powers)
-            print(f"   LoS paths: {len(los_powers)} calculated using theoretical formula")
-        else:
-            print("   LoS paths: 0 (no valid LED-PD configuration)")
-
-        # 2. Calculate NLoS powers using original path tracing method
+        # NLoS (raw, unnormalized): bypass internal normalization by temporarily lifting LED cap
+        nlos_powers_raw = np.array([])
+        original_path_data = None
+        original_led_power = None
         if self.nlos_paths is not None and len(self.nlos_paths) > 0:
-            # Temporarily set path_data to NLoS paths for parent calculation
             original_path_data = self.path_data
             self.path_data = self.nlos_paths
+            original_led_power = self.led_total_power_W
+            # Use a very large LED power to avoid normalization limiting inside base method
+            self.set_led_power(1e12)
+            try:
+                nlos_powers_raw = super().calculate_path_powers()
+            finally:
+                # Restore LED power and path_data
+                self.set_led_power(original_led_power)
+                self.path_data = original_path_data
 
-            nlos_powers = super().calculate_path_powers()
-            all_powers.extend(nlos_powers)
+        # Combine and unify normalization once
+        if len(los_powers_raw) == 0 and len(nlos_powers_raw) == 0:
+            self.last_combined_powers_norm = np.array([])
+            self.last_los_powers_norm = np.array([])
+            self.last_nlos_powers_norm = np.array([])
+            self.last_nlos_reflection_counts = None
+            return np.array([])
 
-            # Restore original path_data
-            self.path_data = original_path_data
-            print(f"   NLoS paths: {len(nlos_powers)} calculated using path tracing")
+        combined_raw = np.concatenate([los_powers_raw, nlos_powers_raw])
+        combined_norm = self.apply_power_normalization(combined_raw)
 
-        combined_powers = np.array(all_powers)
+        # Split back into LoS/NLoS partitions
+        los_len = len(los_powers_raw)
+        self.last_los_powers_norm = combined_norm[:los_len] if los_len > 0 else np.array([])
+        self.last_nlos_powers_norm = combined_norm[los_len:] if len(combined_norm) > los_len else np.array([])
+        self.last_combined_powers_norm = combined_norm
 
-        # Apply power normalization
-        combined_powers = self.apply_power_normalization(combined_powers)
+        # Cache NLoS reflection counts for plotting/stats
+        if self.nlos_paths is not None and len(self.nlos_paths) > 0:
+            self.last_nlos_reflection_counts = self.nlos_paths['ReflectionCount'].values
+        else:
+            self.last_nlos_reflection_counts = None
 
-        print(f"✅ Mixed mode calculation complete:")
-        print(f"   Total paths: {len(combined_powers)}")
-        print(f"   Total power: {combined_powers.sum():.2e} W")
+        print(f"✅ Mixed mode calculation complete (unified normalization):")
+        print(f"   LoS paths: {len(self.last_los_powers_norm)} | NLoS paths: {len(self.last_nlos_powers_norm)}")
+        print(f"   Total power (norm): {self.last_combined_powers_norm.sum():.2e} W")
 
-        return combined_powers
+        return self.last_combined_powers_norm
 
     def calculate_path_delays(self) -> np.ndarray:
         """
@@ -1317,30 +1338,16 @@ class CIRCalculatorWithLoS(CIRCalculator):
             'nlos_mean_power_W': 0.0
         }
 
-        # LoS analysis - always calculate using theoretical formula
-        los_powers = self.calculate_los_powers_formula()
-        if los_powers is not None and len(los_powers) > 0:
-            results['los_paths_count'] = len(los_powers)
-            results['los_total_power_W'] = los_powers.sum()
-            results['los_mean_power_W'] = los_powers.mean()
-        else:
-            results['los_paths_count'] = 0
-            results['los_total_power_W'] = 0.0
-            results['los_mean_power_W'] = 0.0
-
-        # NLoS analysis
-        if self.nlos_paths is not None and len(self.nlos_paths) > 0:
-            # Temporarily set path_data to NLoS paths
-            original_path_data = self.path_data
-            self.path_data = self.nlos_paths
-
-            nlos_powers = super().calculate_path_powers()
-            results['nlos_paths_count'] = len(nlos_powers)
-            results['nlos_total_power_W'] = nlos_powers.sum()
-            results['nlos_mean_power_W'] = nlos_powers.mean() if len(nlos_powers) > 0 else 0.0
-
-            # Restore original path_data
-            self.path_data = original_path_data
+        # Use unified-normalized powers for fair comparison
+        _ = self.calculate_path_powers()
+        if self.last_los_powers_norm is not None:
+            results['los_paths_count'] = len(self.last_los_powers_norm)
+            results['los_total_power_W'] = float(np.sum(self.last_los_powers_norm))
+            results['los_mean_power_W'] = float(np.mean(self.last_los_powers_norm)) if len(self.last_los_powers_norm) > 0 else 0.0
+        if self.last_nlos_powers_norm is not None:
+            results['nlos_paths_count'] = len(self.last_nlos_powers_norm)
+            results['nlos_total_power_W'] = float(np.sum(self.last_nlos_powers_norm))
+            results['nlos_mean_power_W'] = float(np.mean(self.last_nlos_powers_norm)) if len(self.last_nlos_powers_norm) > 0 else 0.0
 
         # Calculate ratios
         total_power = results['los_total_power_W'] + results['nlos_total_power_W']
@@ -1505,16 +1512,20 @@ class CIRCalculatorWithLoS(CIRCalculator):
             plt.semilogy(time_ns[nonzero_mask], self.cir_discrete[nonzero_mask],
                         'r.-', linewidth=1.5, markersize=3, alpha=0.8, label='Combined CIR')
         
-        # Highlight LoS components in log scale
+        # Highlight LoS components in log scale (align to CIR peaks)
         if (self.los_powers is not None and self.los_delays is not None and 
             len(self.los_powers) > 0 and len(self.los_delays) > 0):
-            los_nonzero = self.los_powers > 0
-            if np.any(los_nonzero):
-                los_time_ns = self.los_delays[los_nonzero] * 1e9
-                los_powers_nonzero = self.los_powers[los_nonzero]
-                plt.semilogy(los_time_ns, los_powers_nonzero, 'ro', markersize=8, alpha=0.9,
-                           label=f'LoS Components ({np.sum(los_nonzero)})', zorder=5)
-                plt.legend()
+            try:
+                los_indices = np.array([int(np.argmin(np.abs(self.time_axis - d))) for d in self.los_delays])
+                los_peak_values = self.cir_discrete[los_indices]
+                los_time_ns = self.los_delays * 1e9
+                positive_mask = los_peak_values > 0
+                if np.any(positive_mask):
+                    plt.semilogy(los_time_ns[positive_mask], los_peak_values[positive_mask], 'ro', markersize=8, alpha=0.9,
+                                 label=f'LoS Components ({int(np.sum(positive_mask))})', zorder=5)
+                    plt.legend()
+            except Exception:
+                pass
                 
         plt.xlabel('Time Delay (ns)')
         plt.ylabel('Received Power (W) [Log Scale]')
@@ -1557,30 +1568,23 @@ class CIRCalculatorWithLoS(CIRCalculator):
         # 4. Power vs Path Length (Separated LoS and NEE NLoS)
         ax4 = plt.subplot(3, 2, 4)
         
-        # Plot LoS data if available (using theoretical calculation)
-        if (self.los_powers is not None and len(self.los_powers) > 0):
-            # Use euclidean distance calculated from LED/PD positions
+        # Plot LoS data if available (use unified-normalized powers)
+        _ = self.calculate_path_powers()
+        if (self.last_los_powers_norm is not None and len(self.last_los_powers_norm) > 0):
             los_euclidean_distance = self.get_los_euclidean_distance()
             if los_euclidean_distance > 0:
-                plt.scatter([los_euclidean_distance], self.los_powers,
-                           alpha=0.8, s=100, c='red', marker='^',
-                           label=f'LoS (Formula)', zorder=5)
+                plt.scatter([los_euclidean_distance], self.last_los_powers_norm,
+                            alpha=0.8, s=100, c='red', marker='^',
+                            label='LoS (Unified Norm)', zorder=5)
         
-        # Plot NEE NLoS data if available
-        if self.nlos_paths is not None and len(self.nlos_paths) > 0:
-            # Calculate NEE NLoS powers separately
-            original_path_data = self.path_data
-            self.path_data = self.nlos_paths
-            nee_powers = super().calculate_path_powers()
-            self.path_data = original_path_data
-            
-            if len(nee_powers) > 0:
-                nee_label = 'NEE NLoS Paths'
-                if self.path_length_recalculated:
-                    nee_label += ' (Recalc.)'
-                plt.scatter(self.nlos_paths['PathLength_m'], nee_powers,
-                           alpha=0.6, s=20, c=self.nlos_paths['ReflectionCount'],
-                           cmap='viridis', label=nee_label)
+        # Plot NEE NLoS data if available (use unified-normalized powers)
+        if self.nlos_paths is not None and len(self.nlos_paths) > 0 and self.last_nlos_powers_norm is not None and len(self.last_nlos_powers_norm) == len(self.nlos_paths):
+            nee_label = 'NEE NLoS Paths'
+            if self.path_length_recalculated:
+                nee_label += ' (Recalc.)'
+            plt.scatter(self.nlos_paths['PathLength_m'], self.last_nlos_powers_norm,
+                        alpha=0.6, s=20, c=self.nlos_paths['ReflectionCount'],
+                        cmap='viridis', label=nee_label)
         
         plt.xlabel('Path Length (m)')
         plt.ylabel('Received Power (W)')
@@ -1619,14 +1623,9 @@ class CIRCalculatorWithLoS(CIRCalculator):
         if self.nlos_paths is not None and len(self.nlos_paths) > 0:
             nee_emission_deg = np.degrees(self.nlos_paths['EmissionAngle_rad'])
             nee_reception_deg = np.degrees(self.nlos_paths['ReceptionAngle_rad'])
-            
-            # Calculate NEE NLoS powers for weighting
-            original_path_data = self.path_data
-            self.path_data = self.nlos_paths
-            nee_powers = super().calculate_path_powers()
-            self.path_data = original_path_data
-            
-            if len(nee_powers) > 0:
+            # Use unified-normalized NLoS powers for weighting if available
+            nee_powers = self.last_nlos_powers_norm if (self.last_nlos_powers_norm is not None and len(self.last_nlos_powers_norm) == len(self.nlos_paths)) else None
+            if nee_powers is not None and len(nee_powers) > 0:
                 # Create 2D histogram with power weighting for NEE NLoS data
                 try:
                     hist, xedges, yedges = np.histogram2d(nee_emission_deg, nee_reception_deg,
@@ -1674,32 +1673,26 @@ class CIRCalculatorWithLoS(CIRCalculator):
         ax5.text(0.02, 0.02, '(e)', transform=ax5.transAxes, fontsize=14, fontweight='bold',
                 bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
 
-        # 6. Reflection Analysis (NEE-enhanced)
+        # 6. Reflection Analysis (NEE-enhanced, unified-normalized)
         ax6 = plt.subplot(3, 2, 6)
         reflection_stats = []
         
-        # Handle LoS paths (theoretical calculation)
-        if self.los_powers is not None and len(self.los_powers) > 0:
-            los_count = len(self.los_powers)  # Number of theoretical LoS paths
-            los_power = self.los_powers.sum()
+        # Handle LoS paths using unified-normalized powers
+        _ = self.calculate_path_powers()
+        if self.last_los_powers_norm is not None and len(self.last_los_powers_norm) > 0:
+            los_count = len(self.last_los_powers_norm)
+            los_power = float(np.sum(self.last_los_powers_norm))
             reflection_stats.append((0, los_count, los_power))
         
-        # Handle NEE NLoS paths (ReflectionCount > 0)
-        if self.nlos_paths is not None and len(self.nlos_paths) > 0:
+        # Handle NEE NLoS paths (ReflectionCount > 0) using unified-normalized powers
+        if self.nlos_paths is not None and len(self.nlos_paths) > 0 and self.last_nlos_powers_norm is not None and len(self.last_nlos_powers_norm) == len(self.nlos_paths):
             nee_reflection_counts = self.nlos_paths['ReflectionCount'].values
             unique_nee_ref_counts = sorted(set(nee_reflection_counts))
-            
-            # Calculate NEE NLoS powers
-            original_path_data = self.path_data
-            self.path_data = self.nlos_paths
-            nee_powers = super().calculate_path_powers()
-            self.path_data = original_path_data
-            
             for ref_count in unique_nee_ref_counts:
-                if ref_count > 0:  # Skip LoS (already handled above)
+                if ref_count > 0:
                     mask = nee_reflection_counts == ref_count
-                    total_power = nee_powers[mask].sum() if len(nee_powers) > 0 else 0.0
-                    path_num = np.sum(mask)
+                    total_power = float(np.sum(self.last_nlos_powers_norm[mask]))
+                    path_num = int(np.sum(mask))
                     reflection_stats.append((ref_count, path_num, total_power))
 
         ref_counts, path_nums, total_powers = zip(*reflection_stats)
@@ -2734,7 +2727,7 @@ NEE ENHANCEMENTS:
         Returns:
             tuple: (time_axis, cir_discrete)
         """
-        print(f"Calculating discrete CIR with {time_resolution*1e9:.1f}ns resolution (LOS included)...")
+        print(f"Calculating discrete CIR with {time_resolution*1e9:.1f}ns resolution (unified powers)...")
 
         # Calculate path powers and delays (NLOS+LOS)
         received_powers = self.calculate_path_powers()
@@ -2763,18 +2756,9 @@ NEE ENHANCEMENTS:
                 self.cir_discrete[bin_index] += power
                 paths_binned += 1
 
-        # --- LOS峰值累加 ---
-        # 直接用LOS公式结果，按时延累加到CIR主曲线
-        if self.los_powers is not None and self.los_delays is not None:
-            for los_power, los_delay in zip(self.los_powers, self.los_delays):
-                if los_power <= 0:
-                    continue
-                bin_index = int(los_delay / time_resolution)
-                if 0 <= bin_index < num_bins:
-                    self.cir_discrete[bin_index] += los_power
-        # --- END ---
+        # Unified powers already include LoS and NLoS combined; avoid double counting
 
-        print(f"CIR calculation complete (LOS included):")
+        print(f"CIR calculation complete (unified powers):")
         print(f"  - Time resolution: {time_resolution*1e9:.1f} ns")
         print(f"  - Max delay: {max_delay*1e9:.1f} ns")
         print(f"  - Time bins: {num_bins}")
