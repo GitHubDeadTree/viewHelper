@@ -768,14 +768,21 @@ class CIRCalculatorWithLoS(CIRCalculator):
         # Only filter NLoS paths (ReflectionCount > 0), keep all LoS paths (ReflectionCount = 0)
         original_count = len(self.path_data)
         
-        # Create mask: Keep LoS paths + NLoS paths longer than LoS distance
-        # Note: NEE paths with ReflectionCount == 0 are NOT LoS; treat them as NLoS for filtering
+        # Create mask: Keep LoS paths + NEE RC=0 paths + NLoS paths longer than LoS distance
+        # NEE RC=0 paths with HitEmissiveSurface=1 should be kept regardless of distance
         if 'IsNEEPath' in self.path_data.columns:
+            # Keep true LoS paths (RC=0 and not NEE)
             los_mask = (self.path_data['ReflectionCount'] == 0) & (self.path_data['IsNEEPath'] != 1)
+            # Keep NEE RC=0 paths (these are valid one-bounce paths)
+            nee_rc0_mask = (self.path_data['ReflectionCount'] == 0) & (self.path_data['IsNEEPath'] == 1)
+            # Keep NLoS paths (RC>0) that are longer than LoS distance
+            nlos_distance_mask = (self.path_data['ReflectionCount'] > 0) & (self.path_data['PathLength_m'] >= los_distance)
+            valid_mask = los_mask | nee_rc0_mask | nlos_distance_mask
         else:
+            # Legacy mode: keep all RC=0 paths and RC>0 paths longer than LoS distance
             los_mask = self.path_data['ReflectionCount'] == 0
-        nlos_distance_mask = (self.path_data['ReflectionCount'] > 0) & (self.path_data['PathLength_m'] >= los_distance)
-        valid_mask = los_mask | nlos_distance_mask
+            nlos_distance_mask = (self.path_data['ReflectionCount'] > 0) & (self.path_data['PathLength_m'] >= los_distance)
+            valid_mask = los_mask | nlos_distance_mask
         
         # Apply filter
         self.path_data = self.path_data[valid_mask].reset_index(drop=True)
@@ -783,17 +790,31 @@ class CIRCalculatorWithLoS(CIRCalculator):
         filtered_count = len(self.path_data)
         removed_count = original_count - filtered_count
         
-        # Count LoS and NLoS paths separately for better reporting
-        los_count = len(self.path_data[self.path_data['ReflectionCount'] == 0])
-        nlos_count = len(self.path_data[self.path_data['ReflectionCount'] > 0])
-        
-        if removed_count > 0:
-            print(f"   ⚠️  Filtered out {removed_count} NLoS paths shorter than LoS distance")
-            print(f"   ✅ Remaining paths: {filtered_count} total (LoS: {los_count}, NLoS: {nlos_count})")
-            print(f"   ✅ Kept {filtered_count/original_count*100:.1f}% of original paths")
+        # Count different path types for better reporting
+        if 'IsNEEPath' in self.path_data.columns:
+            los_count = len(self.path_data[(self.path_data['ReflectionCount'] == 0) & (self.path_data['IsNEEPath'] != 1)])
+            nee_rc0_count = len(self.path_data[(self.path_data['ReflectionCount'] == 0) & (self.path_data['IsNEEPath'] == 1)])
+            nlos_count = len(self.path_data[self.path_data['ReflectionCount'] > 0])
+            
+            if removed_count > 0:
+                print(f"   ⚠️  Filtered out {removed_count} paths shorter than LoS distance")
+                print(f"   ✅ Remaining paths: {filtered_count} total (LoS: {los_count}, NEE RC=0: {nee_rc0_count}, NLoS: {nlos_count})")
+                print(f"   ✅ Kept {filtered_count/original_count*100:.1f}% of original paths")
+            else:
+                print(f"   ✅ All paths meet distance criteria")
+                print(f"   ✅ Total paths: {filtered_count} (LoS: {los_count}, NEE RC=0: {nee_rc0_count}, NLoS: {nlos_count})")
         else:
-            print(f"   ✅ All NLoS paths are longer than LoS distance")
-            print(f"   ✅ Total paths: {filtered_count} (LoS: {los_count}, NLoS: {nlos_count})")
+            # Legacy reporting
+            los_count = len(self.path_data[self.path_data['ReflectionCount'] == 0])
+            nlos_count = len(self.path_data[self.path_data['ReflectionCount'] > 0])
+            
+            if removed_count > 0:
+                print(f"   ⚠️  Filtered out {removed_count} NLoS paths shorter than LoS distance")
+                print(f"   ✅ Remaining paths: {filtered_count} total (LoS: {los_count}, NLoS: {nlos_count})")
+                print(f"   ✅ Kept {filtered_count/original_count*100:.1f}% of original paths")
+            else:
+                print(f"   ✅ All NLoS paths are longer than LoS distance")
+                print(f"   ✅ Total paths: {filtered_count} (LoS: {los_count}, NLoS: {nlos_count})")
     
     def _recalculate_paths_sequential(self):
         """
@@ -1604,12 +1625,12 @@ class CIRCalculatorWithLoS(CIRCalculator):
         ax2.text(0.02, 0.02, '(b)', transform=ax2.transAxes, fontsize=14, fontweight='bold',
                 bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
 
-        # 3. Path Length Distribution with LoS/NEE separation
+        # 3. Path Length Distribution (LoS vs NEE)
         ax3 = plt.subplot(3, 2, 3)
         
-        # Plot NEE NLoS path lengths (filtered data)
+        # Plot NEE path lengths (all NEE data)
         if self.nlos_paths is not None and len(self.nlos_paths) > 0:
-            nee_label = f'NEE NLoS Paths ({len(self.nlos_paths)})'
+            nee_label = f'NEE Paths ({len(self.nlos_paths)})'
             if self.path_length_recalculated:
                 nee_label += ' [Recalculated]'
             plt.hist(self.nlos_paths['PathLength_m'], bins=50, alpha=0.7, color='blue', 
@@ -1624,9 +1645,7 @@ class CIRCalculatorWithLoS(CIRCalculator):
         
         plt.xlabel('Path Length (m)')
         plt.ylabel('Number of Paths')
-        title = 'Distribution of Path Lengths (LoS vs NEE NLoS)'
-        if self.has_nee_paths:
-            title += f'\n[NEE Data Mode]'
+        title = 'Distribution of Path Lengths (LoS vs NEE)'
         plt.title(title)
         plt.legend()
         plt.grid(True, alpha=0.3)
@@ -1634,7 +1653,7 @@ class CIRCalculatorWithLoS(CIRCalculator):
         ax3.text(0.02, 0.02, '(c)', transform=ax3.transAxes, fontsize=14, fontweight='bold',
                 bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
 
-        # 4. Power vs Path Length (Separated LoS and NEE NLoS)
+        # 4. Power vs Path Length (LoS vs NEE Paths)
         ax4 = plt.subplot(3, 2, 4)
         
         # Plot LoS data if available (use allocated powers)
@@ -1644,38 +1663,37 @@ class CIRCalculatorWithLoS(CIRCalculator):
             if los_euclidean_distance > 0:
                 plt.scatter([los_euclidean_distance], self.last_los_powers,
                             alpha=0.8, s=100, c='red', marker='^',
-                            label='LoS (Allocated)', zorder=5)
+                            label='LoS (Formula)', zorder=5)
         
-        # Plot NEE NLoS data if available (use allocated powers)
+        # Plot NEE data - unified visualization with continuous color mapping
         if self.nlos_paths is not None and len(self.nlos_paths) > 0 and self.last_nlos_powers is not None and len(self.last_nlos_powers) == len(self.nlos_paths):
-            nee_label = 'NEE NLoS Paths'
+            nee_label = 'NEE Paths'
             if self.path_length_recalculated:
                 nee_label += ' (Recalc.)'
-            plt.scatter(self.nlos_paths['PathLength_m'], self.last_nlos_powers,
-                        alpha=0.6, s=20, c=self.nlos_paths['ReflectionCount'],
-                        cmap='viridis', label=nee_label)
+            
+            scatter = plt.scatter(self.nlos_paths['PathLength_m'], 
+                                self.last_nlos_powers,
+                                alpha=0.6, s=30, 
+                                c=self.nlos_paths['ReflectionCount'],
+                                cmap='viridis', 
+                                label=nee_label, 
+                                zorder=3)
+            # Add colorbar for NEE reflection count
+            plt.colorbar(scatter, label='NEE Reflection Count')
         
         plt.xlabel('Path Length (m)')
         plt.ylabel('Received Power (W)')
-        title = 'Received Power vs Path Length'
-        if self.has_nee_paths:
-            title += ' (LoS Formula + NEE NLoS)'
-        else:
-            title += ' (LoS vs NLoS)'
+        title = 'Received Power vs Path Length (LoS vs NEE)'
         plt.title(title)
         plt.yscale('log')
         plt.grid(True, alpha=0.3)
         plt.legend()
         
-        # Add colorbar only if NEE NLoS data exists
-        if self.nlos_paths is not None and len(self.nlos_paths) > 0:
-            plt.colorbar(label='Reflection Count')
-        
         # Add subplot number
         ax4.text(0.02, 0.02, '(d)', transform=ax4.transAxes, fontsize=14, fontweight='bold',
                 bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
 
-        # 5. Angle Analysis - Using separated LoS and NEE NLoS data
+        # 5. Angle Analysis (LoS vs NEE)
         ax5 = plt.subplot(3, 2, 5)
         
         # Plot LoS angle data if available
@@ -1688,14 +1706,14 @@ class CIRCalculatorWithLoS(CIRCalculator):
                        s=200, c='red', marker='^', alpha=0.8,
                        label='LoS (Formula)', zorder=5)
         
-        # Plot NEE NLoS angle data if available
+        # Plot NEE angle data if available
         if self.nlos_paths is not None and len(self.nlos_paths) > 0:
             nee_emission_deg = np.degrees(self.nlos_paths['EmissionAngle_rad'])
             nee_reception_deg = np.degrees(self.nlos_paths['ReceptionAngle_rad'])
-            # Use allocated NLoS powers for weighting if available
+            # Use allocated NEE powers for weighting if available
             nee_powers = self.last_nlos_powers if (self.last_nlos_powers is not None and len(self.last_nlos_powers) == len(self.nlos_paths)) else None
             if nee_powers is not None and len(nee_powers) > 0:
-                # Create 2D histogram with power weighting for NEE NLoS data
+                # Create 2D histogram with power weighting for NEE data
                 try:
                     hist, xedges, yedges = np.histogram2d(nee_emission_deg, nee_reception_deg,
                                                         bins=[30, 30], weights=nee_powers)
@@ -1715,25 +1733,19 @@ class CIRCalculatorWithLoS(CIRCalculator):
                 except Exception as e:
                     print(f"Warning: Could not create NEE angle histogram: {e}")
                     # Fallback to simple scatter plot
-                    nee_label = 'NEE NLoS Paths'
+                    nee_label = 'NEE Paths'
                     plt.scatter(nee_emission_deg, nee_reception_deg,
                                alpha=0.3, s=10, c='blue', label=nee_label)
 
             plt.xlabel('Emission Angle (degrees)')
             plt.ylabel('Reception Angle (degrees)')
-            title = 'Emission vs Reception Angles (Power-Weighted)'
-            if self.has_nee_paths:
-                title += '\n[NEE Data Mode]'
+            title = 'Emission vs Reception Angles (LoS vs NEE)'
             plt.title(title)
             plt.grid(True, alpha=0.3)
         else:
             plt.xlabel('Emission Angle (degrees)')
             plt.ylabel('Reception Angle (degrees)')
-            title = 'Emission vs Reception Angles'
-            if self.has_nee_paths:
-                title += ' (LoS + NEE NLoS)'
-            else:
-                title += ' (LoS vs NLoS)'
+            title = 'Emission vs Reception Angles (LoS vs NEE)'
             plt.title(title)
             plt.legend()
             plt.grid(True, alpha=0.3)
@@ -1742,18 +1754,20 @@ class CIRCalculatorWithLoS(CIRCalculator):
         ax5.text(0.02, 0.02, '(e)', transform=ax5.transAxes, fontsize=14, fontweight='bold',
                 bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
 
-        # 6. Reflection Analysis (NEE-enhanced, allocated powers)
+        # 6. Path Statistics by Reflection Count (LoS vs NEE)
         ax6 = plt.subplot(3, 2, 6)
         reflection_stats = []
+        reflection_labels = []
         
         # Handle LoS paths using allocated powers
         _ = self.calculate_path_powers()
         if self.last_los_powers is not None and len(self.last_los_powers) > 0:
             los_count = len(self.last_los_powers)
             los_power = float(np.sum(self.last_los_powers))
-            reflection_stats.append((0, los_count, los_power))
+            reflection_stats.append((los_count, los_power))
+            reflection_labels.append('LoS')
         
-        # Handle NEE paths (allocated powers): split RC==0 and RC>0
+        # Handle NEE paths (allocated powers): use clear labels for each reflection count
         if self.nlos_paths is not None and len(self.nlos_paths) > 0 and self.last_nlos_powers is not None and len(self.last_nlos_powers) == len(self.nlos_paths):
             nee_reflection_counts = self.nlos_paths['ReflectionCount'].values
             unique_nee_ref_counts = sorted(set(nee_reflection_counts))
@@ -1761,30 +1775,32 @@ class CIRCalculatorWithLoS(CIRCalculator):
                 mask = nee_reflection_counts == ref_count
                 total_power = float(np.sum(self.last_nlos_powers[mask]))
                 path_num = int(np.sum(mask))
-                # Use a special label -1 to represent NEE RC=0 (effective one-bounce)
-                label_count = -1 if ref_count == 0 else ref_count
-                reflection_stats.append((label_count, path_num, total_power))
+                reflection_stats.append((path_num, total_power))
+                # Use clear NEE labels
+                reflection_labels.append(f'NEE-{ref_count}')
 
-        ref_counts, path_nums, total_powers = zip(*reflection_stats)
-        x_pos = np.arange(len(ref_counts))
+        if len(reflection_stats) > 0:
+            path_nums, total_powers = zip(*reflection_stats)
+            x_pos = np.arange(len(reflection_labels))
 
-        bar1 = plt.bar(x_pos - 0.2, path_nums, 0.4, label='Number of Paths', alpha=0.7)
-        ax6_twin = ax6.twinx()
-        bar2 = ax6_twin.bar(x_pos + 0.2, total_powers, 0.4, label='Total Power (W)',
-                           alpha=0.7, color='orange')
+            bar1 = plt.bar(x_pos - 0.2, path_nums, 0.4, label='Number of Paths', alpha=0.7)
+            ax6_twin = ax6.twinx()
+            bar2 = ax6_twin.bar(x_pos + 0.2, total_powers, 0.4, label='Total Power (W)',
+                               alpha=0.7, color='orange')
 
-        ax6.set_xlabel('Number of Reflections (NEE RC=0 shown as -1)')
-        ax6.set_ylabel('Number of Paths')
-        ax6_twin.set_ylabel('Total Received Power (W)')
-        title = 'Path Statistics by Reflection Count'
-        if self.has_nee_paths:
-            title += '\n(LoS Formula + NEE NLoS)'
-        plt.title(title, fontsize=10)
-        ax6.set_xticks(x_pos)
-        ax6.set_xticklabels(ref_counts)
-        ax6.legend(loc='upper left')
-        ax6_twin.legend(loc='upper right')
-        plt.grid(True, alpha=0.3)
+            ax6.set_xlabel('Path Type (LoS vs NEE by Reflection Count)')
+            ax6.set_ylabel('Number of Paths')
+            ax6_twin.set_ylabel('Total Received Power (W)')
+            title = 'Path Statistics by Type (LoS vs NEE)'
+            plt.title(title, fontsize=10)
+            ax6.set_xticks(x_pos)
+            ax6.set_xticklabels(reflection_labels, rotation=45, ha='right')
+            ax6.legend(loc='upper left')
+            ax6_twin.legend(loc='upper right')
+            plt.grid(True, alpha=0.3)
+        else:
+            ax6.text(0.5, 0.5, 'No Path Data Available', ha='center', va='center', transform=ax6.transAxes)
+            ax6.set_title('Path Statistics by Type')
         # Add subplot number
         ax6.text(0.02, 0.02, '(f)', transform=ax6.transAxes, fontsize=14, fontweight='bold',
                 bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
