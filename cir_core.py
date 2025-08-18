@@ -175,7 +175,7 @@ class CIRCalculator:
 
         return valid_data, validation_stats
 
-    def calculate_path_powers(self):
+    def calculate_path_powers(self, normalize: bool = True):
         """
         Calculate the received power for each path using VLC channel model
         Note: Data is already pre-filtered during loading, so no additional validation needed
@@ -238,8 +238,9 @@ class CIRCalculator:
         # Calculate received powers
         received_powers = emitted_powers * path_gains
 
-        # Apply power normalization to ensure energy conservation
-        received_powers = self.apply_power_normalization(received_powers)
+        # Optionally apply power normalization
+        if normalize:
+            received_powers = self.apply_power_normalization(received_powers)
 
         if len(received_powers) > 0:
             print(f"Power range: {received_powers.min():.2e} to {received_powers.max():.2e} W")

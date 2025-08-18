@@ -504,10 +504,10 @@ class CIRCalculatorWithLoS(CIRCalculator):
         self.los_distances = None            # LoS distances
         self.los_geometric_data = None       # LoS geometric data\n        \n        # NEE data processing flags and storage\n        self.has_nee_paths = False\n        self.path_length_recalculated = False\n        self.nee_light_source_positions = None
 
-        # Cached normalized power partitions to ensure plotting/statistics consistency
-        self.last_combined_powers_norm = None
-        self.last_los_powers_norm = None
-        self.last_nlos_powers_norm = None
+        # Cached power partitions (physical, no post normalization)
+        self.last_combined_powers = None
+        self.last_los_powers = None
+        self.last_nlos_powers = None
         self.last_nlos_reflection_counts = None
 
         print(f"CIR Calculator with LoS initialized")
@@ -769,7 +769,11 @@ class CIRCalculatorWithLoS(CIRCalculator):
         original_count = len(self.path_data)
         
         # Create mask: Keep LoS paths + NLoS paths longer than LoS distance
-        los_mask = self.path_data['ReflectionCount'] == 0  # Always keep LoS paths
+        # Note: NEE paths with ReflectionCount == 0 are NOT LoS; treat them as NLoS for filtering
+        if 'IsNEEPath' in self.path_data.columns:
+            los_mask = (self.path_data['ReflectionCount'] == 0) & (self.path_data['IsNEEPath'] != 1)
+        else:
+            los_mask = self.path_data['ReflectionCount'] == 0
         nlos_distance_mask = (self.path_data['ReflectionCount'] > 0) & (self.path_data['PathLength_m'] >= los_distance)
         valid_mask = los_mask | nlos_distance_mask
         
@@ -959,34 +963,28 @@ class CIRCalculatorWithLoS(CIRCalculator):
             return
 
         # Count LoS paths in CSV data for reporting (not used for calculation)
-        los_mask = self.path_data['ReflectionCount'] == 0
-        nlos_mask = self.path_data['ReflectionCount'] > 0
+        csv_los_paths = self.path_data[self.path_data['ReflectionCount'] == 0].copy()
 
-        csv_los_paths = self.path_data[los_mask].copy()  # For reporting only
-        
-        # NLoS paths: filter to only include NEE paths if NEE data is available
-        nlos_candidates = self.path_data[nlos_mask].copy()
-        
-        if self.has_nee_paths and 'IsNEEPath' in nlos_candidates.columns:
-            # Filter NLoS paths to only include NEE paths (IsNEEPath = 1)
-            nee_nlos_mask = nlos_candidates['IsNEEPath'] == 1
-            self.nlos_paths = nlos_candidates[nee_nlos_mask].copy()
-            print(f"   Filtering NLoS paths: {len(nlos_candidates)} candidates → {len(self.nlos_paths)} NEE paths")
+        # NEE NLoS candidates: include all NEE paths regardless of ReflectionCount
+        if self.has_nee_paths and 'IsNEEPath' in self.path_data.columns:
+            self.nlos_paths = self.path_data[self.path_data['IsNEEPath'] == 1].copy()
+            print(f"   Selected NEE paths: {len(self.nlos_paths)} (treat RC==0 as effective NLoS)")
             
             # Debug info for NEE filtering
-            if len(nlos_candidates) > 0:
-                unique_nee_values = nlos_candidates['IsNEEPath'].unique()
+            if len(self.path_data) > 0:
+                unique_nee_values = self.path_data['IsNEEPath'].unique()
                 print(f"   NEE values in NLoS candidates: {unique_nee_values}")
-                nee_count_by_value = nlos_candidates['IsNEEPath'].value_counts()
+                nee_count_by_value = self.path_data['IsNEEPath'].value_counts()
                 print(f"   NEE value distribution: {dict(nee_count_by_value)}")
         else:
             # No NEE filtering available, use all NLoS paths
-            self.nlos_paths = nlos_candidates
+            nlos_mask = self.path_data['ReflectionCount'] > 0
+            self.nlos_paths = self.path_data[nlos_mask].copy()
             print(f"   Using all NLoS paths: {len(self.nlos_paths)} paths")
 
         print(f"📊 NLoS path processing results:")
         print(f"   CSV LoS paths (ReflectionCount=0): {len(csv_los_paths)} [Not used - theoretical calculation preferred]")
-        nlos_label = f"   NEE NLoS paths (ReflectionCount>0)" if self.has_nee_paths else f"   NLoS paths (ReflectionCount>0)"
+        nlos_label = f"   NEE paths (effective NLoS incl. RC=0)" if self.has_nee_paths else f"   NLoS paths (ReflectionCount>0)"
         nlos_count = len(self.nlos_paths) if self.nlos_paths is not None else 0
         print(f"{nlos_label}: {nlos_count} [Used for ray-tracing calculations]")
         print(f"   Total CSV paths: {len(self.path_data)}")
@@ -1226,26 +1224,25 @@ class CIRCalculatorWithLoS(CIRCalculator):
         Returns:
             np.ndarray: Combined array of all path powers
         """
-        print("🔄 Calculating path powers in mixed mode (unified normalization)...")
+        print("🔄 Calculating path powers with per-LED energy allocation (LoS + NLoS)...")
 
         # LoS (raw, unnormalized)
         los_powers_raw = self.calculate_los_powers_formula()
 
-        # NLoS (raw, unnormalized): bypass internal normalization by temporarily lifting LED cap
+        # NLoS (raw, unnormalized): first enforce NEE energy conservation on emitted powers
         nlos_powers_raw = np.array([])
         original_path_data = None
-        original_led_power = None
         if self.nlos_paths is not None and len(self.nlos_paths) > 0:
+            # Enforce: sum of OriginalEmittedPower_W per-light-source equals light source power
+            try:
+                self._rescale_nee_emitted_power_to_source_power()
+            except Exception as e:
+                print(f"⚠️  NEE emitted power rescale skipped: {e}")
             original_path_data = self.path_data
             self.path_data = self.nlos_paths
-            original_led_power = self.led_total_power_W
-            # Use a very large LED power to avoid normalization limiting inside base method
-            self.set_led_power(1e12)
             try:
-                nlos_powers_raw = super().calculate_path_powers()
+                nlos_powers_raw = super().calculate_path_powers(normalize=False)
             finally:
-                # Restore LED power and path_data
-                self.set_led_power(original_led_power)
                 self.path_data = original_path_data
 
         # Combine and unify normalization once
@@ -1257,13 +1254,11 @@ class CIRCalculatorWithLoS(CIRCalculator):
             return np.array([])
 
         combined_raw = np.concatenate([los_powers_raw, nlos_powers_raw])
-        combined_norm = self.apply_power_normalization(combined_raw)
-
-        # Split back into LoS/NLoS partitions
+        # No post normalization: powers are already enforced by per-LED energy allocation
         los_len = len(los_powers_raw)
-        self.last_los_powers_norm = combined_norm[:los_len] if los_len > 0 else np.array([])
-        self.last_nlos_powers_norm = combined_norm[los_len:] if len(combined_norm) > los_len else np.array([])
-        self.last_combined_powers_norm = combined_norm
+        self.last_los_powers = combined_raw[:los_len] if los_len > 0 else np.array([])
+        self.last_nlos_powers = combined_raw[los_len:] if len(combined_raw) > los_len else np.array([])
+        self.last_combined_powers = combined_raw
 
         # Cache NLoS reflection counts for plotting/stats
         if self.nlos_paths is not None and len(self.nlos_paths) > 0:
@@ -1271,11 +1266,85 @@ class CIRCalculatorWithLoS(CIRCalculator):
         else:
             self.last_nlos_reflection_counts = None
 
-        print(f"✅ Mixed mode calculation complete (unified normalization):")
-        print(f"   LoS paths: {len(self.last_los_powers_norm)} | NLoS paths: {len(self.last_nlos_powers_norm)}")
-        print(f"   Total power (norm): {self.last_combined_powers_norm.sum():.2e} W")
+        print(f"✅ Power calculation complete (energy allocated per LED):")
+        print(f"   LoS paths: {len(self.last_los_powers)} | NLoS paths: {len(self.last_nlos_powers)}")
+        print(f"   Total power: {self.last_combined_powers.sum():.2e} W")
 
-        return self.last_combined_powers_norm
+        return self.last_combined_powers
+
+    def _rescale_nee_emitted_power_to_source_power(self) -> None:
+        """
+        Rescale NEE paths' OriginalEmittedPower_W so that, for each light source,
+        the sum equals the configured source power (power_W) in light_source_config.json.
+
+        Matching between CSV rows and light sources is performed using
+        LightSourcePosition_X/Y/Z (nearest match).
+        """
+        if self.nlos_paths is None or len(self.nlos_paths) == 0:
+            return
+        if 'OriginalEmittedPower_W' not in self.nlos_paths.columns:
+            return
+        # If already scaled once in this session, skip
+        if getattr(self, '_nee_emitted_rescaled', False):
+            return
+
+        light_sources = self.light_source_manager.get_light_sources()
+        if not light_sources:
+            return
+
+        # Build LED position and power arrays
+        led_positions = []
+        led_powers = []
+        for led in light_sources:
+            led_positions.append(np.array(led['position'], dtype=float))
+            led_powers.append(float(led['power_W']))
+        led_positions = np.vstack(led_positions) if len(led_positions) > 0 else np.zeros((0, 3))
+        led_powers = np.array(led_powers, dtype=float)
+
+        # Ensure position columns exist
+        required = ['LightSourcePosition_X', 'LightSourcePosition_Y', 'LightSourcePosition_Z']
+        if not all(c in self.nlos_paths.columns for c in required):
+            # If no per-row LED position, rescale globally to total LED power
+            total_emitted = float(self.nlos_paths['OriginalEmittedPower_W'].sum())
+            total_led_power = float(np.sum(led_powers))
+            if total_emitted > 0 and total_led_power > 0:
+                scale = total_led_power / total_emitted
+                self.nlos_paths['OriginalEmittedPower_W'] = self.nlos_paths['OriginalEmittedPower_W'] * scale
+                print(f"NEE energy rescale (global): scale={scale:.6e} to match total LED power {total_led_power:.6e} W")
+                self._nee_emitted_rescaled = True
+            return
+
+        # Assign each row to nearest LED by position
+        lsx = self.nlos_paths['LightSourcePosition_X'].to_numpy(dtype=float)
+        lsy = self.nlos_paths['LightSourcePosition_Y'].to_numpy(dtype=float)
+        lsz = self.nlos_paths['LightSourcePosition_Z'].to_numpy(dtype=float)
+        src_positions = np.stack([lsx, lsy, lsz], axis=1)
+
+        # Compute nearest LED index for each row
+        # For efficiency on typical sizes, do simple O(N*M) since M (LED count) is small
+        indices = []
+        for pos in src_positions:
+            diffs = led_positions - pos[None, :]
+            d2 = np.sum(diffs * diffs, axis=1)
+            idx = int(np.argmin(d2)) if d2.size > 0 else 0
+            indices.append(idx)
+        indices = np.array(indices, dtype=int)
+
+        # For each LED group, rescale emitted powers to its power_W
+        emitted = self.nlos_paths['OriginalEmittedPower_W'].to_numpy(dtype=float)
+        for led_idx in np.unique(indices):
+            mask = indices == led_idx
+            if not np.any(mask):
+                continue
+            group_sum = float(np.sum(emitted[mask]))
+            target = float(led_powers[led_idx])
+            if group_sum > 0 and target > 0:
+                scale = target / group_sum
+                emitted[mask] = emitted[mask] * scale
+                print(f"NEE energy rescale (LED {led_idx}): scale={scale:.6e} to match {target:.6e} W")
+
+        self.nlos_paths['OriginalEmittedPower_W'] = emitted
+        self._nee_emitted_rescaled = True
 
     def calculate_path_delays(self) -> np.ndarray:
         """
@@ -1338,16 +1407,16 @@ class CIRCalculatorWithLoS(CIRCalculator):
             'nlos_mean_power_W': 0.0
         }
 
-        # Use unified-normalized powers for fair comparison
+        # Use allocated powers for fair comparison
         _ = self.calculate_path_powers()
-        if self.last_los_powers_norm is not None:
-            results['los_paths_count'] = len(self.last_los_powers_norm)
-            results['los_total_power_W'] = float(np.sum(self.last_los_powers_norm))
-            results['los_mean_power_W'] = float(np.mean(self.last_los_powers_norm)) if len(self.last_los_powers_norm) > 0 else 0.0
-        if self.last_nlos_powers_norm is not None:
-            results['nlos_paths_count'] = len(self.last_nlos_powers_norm)
-            results['nlos_total_power_W'] = float(np.sum(self.last_nlos_powers_norm))
-            results['nlos_mean_power_W'] = float(np.mean(self.last_nlos_powers_norm)) if len(self.last_nlos_powers_norm) > 0 else 0.0
+        if self.last_los_powers is not None:
+            results['los_paths_count'] = len(self.last_los_powers)
+            results['los_total_power_W'] = float(np.sum(self.last_los_powers))
+            results['los_mean_power_W'] = float(np.mean(self.last_los_powers)) if len(self.last_los_powers) > 0 else 0.0
+        if self.last_nlos_powers is not None:
+            results['nlos_paths_count'] = len(self.last_nlos_powers)
+            results['nlos_total_power_W'] = float(np.sum(self.last_nlos_powers))
+            results['nlos_mean_power_W'] = float(np.mean(self.last_nlos_powers)) if len(self.last_nlos_powers) > 0 else 0.0
 
         # Calculate ratios
         total_power = results['los_total_power_W'] + results['nlos_total_power_W']
@@ -1568,21 +1637,21 @@ class CIRCalculatorWithLoS(CIRCalculator):
         # 4. Power vs Path Length (Separated LoS and NEE NLoS)
         ax4 = plt.subplot(3, 2, 4)
         
-        # Plot LoS data if available (use unified-normalized powers)
+        # Plot LoS data if available (use allocated powers)
         _ = self.calculate_path_powers()
-        if (self.last_los_powers_norm is not None and len(self.last_los_powers_norm) > 0):
+        if (self.last_los_powers is not None and len(self.last_los_powers) > 0):
             los_euclidean_distance = self.get_los_euclidean_distance()
             if los_euclidean_distance > 0:
-                plt.scatter([los_euclidean_distance], self.last_los_powers_norm,
+                plt.scatter([los_euclidean_distance], self.last_los_powers,
                             alpha=0.8, s=100, c='red', marker='^',
-                            label='LoS (Unified Norm)', zorder=5)
+                            label='LoS (Allocated)', zorder=5)
         
-        # Plot NEE NLoS data if available (use unified-normalized powers)
-        if self.nlos_paths is not None and len(self.nlos_paths) > 0 and self.last_nlos_powers_norm is not None and len(self.last_nlos_powers_norm) == len(self.nlos_paths):
+        # Plot NEE NLoS data if available (use allocated powers)
+        if self.nlos_paths is not None and len(self.nlos_paths) > 0 and self.last_nlos_powers is not None and len(self.last_nlos_powers) == len(self.nlos_paths):
             nee_label = 'NEE NLoS Paths'
             if self.path_length_recalculated:
                 nee_label += ' (Recalc.)'
-            plt.scatter(self.nlos_paths['PathLength_m'], self.last_nlos_powers_norm,
+            plt.scatter(self.nlos_paths['PathLength_m'], self.last_nlos_powers,
                         alpha=0.6, s=20, c=self.nlos_paths['ReflectionCount'],
                         cmap='viridis', label=nee_label)
         
@@ -1623,8 +1692,8 @@ class CIRCalculatorWithLoS(CIRCalculator):
         if self.nlos_paths is not None and len(self.nlos_paths) > 0:
             nee_emission_deg = np.degrees(self.nlos_paths['EmissionAngle_rad'])
             nee_reception_deg = np.degrees(self.nlos_paths['ReceptionAngle_rad'])
-            # Use unified-normalized NLoS powers for weighting if available
-            nee_powers = self.last_nlos_powers_norm if (self.last_nlos_powers_norm is not None and len(self.last_nlos_powers_norm) == len(self.nlos_paths)) else None
+            # Use allocated NLoS powers for weighting if available
+            nee_powers = self.last_nlos_powers if (self.last_nlos_powers is not None and len(self.last_nlos_powers) == len(self.nlos_paths)) else None
             if nee_powers is not None and len(nee_powers) > 0:
                 # Create 2D histogram with power weighting for NEE NLoS data
                 try:
@@ -1673,27 +1742,28 @@ class CIRCalculatorWithLoS(CIRCalculator):
         ax5.text(0.02, 0.02, '(e)', transform=ax5.transAxes, fontsize=14, fontweight='bold',
                 bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.8))
 
-        # 6. Reflection Analysis (NEE-enhanced, unified-normalized)
+        # 6. Reflection Analysis (NEE-enhanced, allocated powers)
         ax6 = plt.subplot(3, 2, 6)
         reflection_stats = []
         
-        # Handle LoS paths using unified-normalized powers
+        # Handle LoS paths using allocated powers
         _ = self.calculate_path_powers()
-        if self.last_los_powers_norm is not None and len(self.last_los_powers_norm) > 0:
-            los_count = len(self.last_los_powers_norm)
-            los_power = float(np.sum(self.last_los_powers_norm))
+        if self.last_los_powers is not None and len(self.last_los_powers) > 0:
+            los_count = len(self.last_los_powers)
+            los_power = float(np.sum(self.last_los_powers))
             reflection_stats.append((0, los_count, los_power))
         
-        # Handle NEE NLoS paths (ReflectionCount > 0) using unified-normalized powers
-        if self.nlos_paths is not None and len(self.nlos_paths) > 0 and self.last_nlos_powers_norm is not None and len(self.last_nlos_powers_norm) == len(self.nlos_paths):
+        # Handle NEE paths (allocated powers): split RC==0 and RC>0
+        if self.nlos_paths is not None and len(self.nlos_paths) > 0 and self.last_nlos_powers is not None and len(self.last_nlos_powers) == len(self.nlos_paths):
             nee_reflection_counts = self.nlos_paths['ReflectionCount'].values
             unique_nee_ref_counts = sorted(set(nee_reflection_counts))
             for ref_count in unique_nee_ref_counts:
-                if ref_count > 0:
-                    mask = nee_reflection_counts == ref_count
-                    total_power = float(np.sum(self.last_nlos_powers_norm[mask]))
-                    path_num = int(np.sum(mask))
-                    reflection_stats.append((ref_count, path_num, total_power))
+                mask = nee_reflection_counts == ref_count
+                total_power = float(np.sum(self.last_nlos_powers[mask]))
+                path_num = int(np.sum(mask))
+                # Use a special label -1 to represent NEE RC=0 (effective one-bounce)
+                label_count = -1 if ref_count == 0 else ref_count
+                reflection_stats.append((label_count, path_num, total_power))
 
         ref_counts, path_nums, total_powers = zip(*reflection_stats)
         x_pos = np.arange(len(ref_counts))
@@ -1703,7 +1773,7 @@ class CIRCalculatorWithLoS(CIRCalculator):
         bar2 = ax6_twin.bar(x_pos + 0.2, total_powers, 0.4, label='Total Power (W)',
                            alpha=0.7, color='orange')
 
-        ax6.set_xlabel('Number of Reflections')
+        ax6.set_xlabel('Number of Reflections (NEE RC=0 shown as -1)')
         ax6.set_ylabel('Number of Paths')
         ax6_twin.set_ylabel('Total Received Power (W)')
         title = 'Path Statistics by Reflection Count'
