@@ -502,7 +502,16 @@ class CIRCalculatorWithLoS(CIRCalculator):
         self.los_emission_angles = None      # LoS emission angles
         self.los_reception_angles = None     # LoS reception angles
         self.los_distances = None            # LoS distances
-        self.los_geometric_data = None       # LoS geometric data\n        \n        # NEE data processing flags and storage\n        self.has_nee_paths = False\n        self.path_length_recalculated = False\n        self.nee_light_source_positions = None
+        self.los_geometric_data = None       # LoS geometric data
+        
+        # NEE data processing flags and storage
+        self.has_nee_paths = False
+        self.path_length_recalculated = False
+        self.nee_light_source_positions = None
+        
+        # Path length management - in-memory storage for recalculated lengths
+        self.recalculated_lengths = None    # Recalculated geometric lengths
+        self.original_lengths = None        # Original CSV lengths for backup
 
         # Cached power partitions (physical, no post normalization)
         self.last_combined_powers = None
@@ -565,43 +574,81 @@ class CIRCalculatorWithLoS(CIRCalculator):
     def recalculate_path_lengths(self):
         """
         Recalculate path lengths based on vertex coordinates for better accuracy
+        Store results in memory without modifying CSV data
         """
         print("Recalculating path lengths based on vertex coordinates...")
+        
+        # Store original lengths before any modification
+        self.original_lengths = self.path_data['PathLength_m'].copy()
         
         # Use multithreading for medium/large datasets (lowered threshold for better performance)
         if len(self.path_data) > 100:
             print(f"   Using multithreading for {len(self.path_data)} paths")
-            recalculated_lengths = self._recalculate_paths_threaded()
+            self.recalculated_lengths = self._recalculate_paths_threaded()
         else:
             print(f"   Using sequential processing for {len(self.path_data)} paths")
-            recalculated_lengths = self._recalculate_paths_sequential()
+            self.recalculated_lengths = self._recalculate_paths_sequential()
         
-        # Update the PathLength_m column with recalculated values
-        original_lengths = self.path_data['PathLength_m'].copy()
-        self.path_data['PathLength_m'] = recalculated_lengths
-        
-        # Store original lengths for comparison
-        self.path_data['OriginalPathLength_m'] = original_lengths
-        
-        # Statistics before filtering
-        length_diff = recalculated_lengths - original_lengths
-        avg_diff_percent = (length_diff / original_lengths * 100).mean()
+        # Statistics and validation
+        length_diff = self.recalculated_lengths - self.original_lengths
+        avg_diff_percent = (length_diff / self.original_lengths * 100).mean()
         
         print(f"✅ Path length recalculation complete:")
         print(f"   Average difference: {avg_diff_percent:.2f}%")
         print(f"   Max difference: {length_diff.max():.3f}m")
         print(f"   Min difference: {length_diff.min():.3f}m")
+        print(f"   Stored in memory - no CSV modification")
         
-        # Filter out paths shorter than LoS distance
+        # Filter out paths shorter than LoS distance using effective lengths
         self._filter_paths_by_los_distance()
         
         self.path_length_recalculated = True
+
+    def get_effective_path_lengths(self) -> np.ndarray:
+        """
+        Get effective path lengths (prioritizing recalculated lengths)
         
-        # Write back recalculated lengths for NEE paths to the original CSV
-        try:
-            self.write_back_recalculated_lengths_to_csv(only_nee=True, backup=True)
-        except Exception as e:
-            print(f"⚠️  Failed to write back recalculated NEE path lengths to CSV: {e}")
+        Returns:
+            np.ndarray: Array of effective path lengths in meters
+        """
+        if self.recalculated_lengths is not None:
+            return self.recalculated_lengths
+        return self.path_data['PathLength_m'].values
+
+    def get_original_path_lengths(self) -> np.ndarray:
+        """
+        Get original CSV path lengths
+        
+        Returns:
+            np.ndarray: Array of original path lengths in meters
+        """
+        if self.original_lengths is not None:
+            return self.original_lengths
+        return self.path_data['PathLength_m'].values
+
+    def get_nlos_effective_path_lengths(self) -> np.ndarray:
+        """
+        Get effective path lengths for NLoS paths only
+        
+        Returns:
+            np.ndarray: Array of effective path lengths for NLoS paths in meters
+        """
+        if self.nlos_paths is None or len(self.nlos_paths) == 0:
+            return np.array([])
+        
+        if self.recalculated_lengths is not None:
+            # Build a mapping from row label in self.path_data to its positional index
+            try:
+                index_to_pos = {idx: pos for pos, idx in enumerate(self.path_data.index)}
+                nlos_indices = self.nlos_paths.index.to_numpy()
+                original_positions = [index_to_pos[i] for i in nlos_indices if i in index_to_pos]
+                if original_positions:
+                    return self.recalculated_lengths[original_positions]
+            except Exception:
+                pass
+        
+        # Fallback to original PathLength_m from nlos_paths
+        return self.nlos_paths['PathLength_m'].values
 
     def _build_match_key(self, df: pd.DataFrame) -> pd.Series:
         """
@@ -768,6 +815,9 @@ class CIRCalculatorWithLoS(CIRCalculator):
         # Only filter NLoS paths (ReflectionCount > 0), keep all LoS paths (ReflectionCount = 0)
         original_count = len(self.path_data)
         
+        # Get effective path lengths for filtering
+        effective_lengths = self.get_effective_path_lengths()
+        
         # Create mask: Keep LoS paths + NEE RC=0 paths + NLoS paths longer than LoS distance
         # NEE RC=0 paths with HitEmissiveSurface=1 should be kept regardless of distance
         if 'IsNEEPath' in self.path_data.columns:
@@ -775,17 +825,23 @@ class CIRCalculatorWithLoS(CIRCalculator):
             los_mask = (self.path_data['ReflectionCount'] == 0) & (self.path_data['IsNEEPath'] != 1)
             # Keep NEE RC=0 paths (these are valid one-bounce paths)
             nee_rc0_mask = (self.path_data['ReflectionCount'] == 0) & (self.path_data['IsNEEPath'] == 1)
-            # Keep NLoS paths (RC>0) that are longer than LoS distance
-            nlos_distance_mask = (self.path_data['ReflectionCount'] > 0) & (self.path_data['PathLength_m'] >= los_distance)
+            # Keep NLoS paths (RC>0) that are longer than LoS distance - using effective lengths
+            nlos_distance_mask = (self.path_data['ReflectionCount'] > 0) & (effective_lengths >= los_distance)
             valid_mask = los_mask | nee_rc0_mask | nlos_distance_mask
         else:
             # Legacy mode: keep all RC=0 paths and RC>0 paths longer than LoS distance
             los_mask = self.path_data['ReflectionCount'] == 0
-            nlos_distance_mask = (self.path_data['ReflectionCount'] > 0) & (self.path_data['PathLength_m'] >= los_distance)
+            nlos_distance_mask = (self.path_data['ReflectionCount'] > 0) & (effective_lengths >= los_distance)
             valid_mask = los_mask | nlos_distance_mask
         
         # Apply filter
         self.path_data = self.path_data[valid_mask].reset_index(drop=True)
+        
+        # Also filter the recalculated lengths to keep them synchronized
+        if self.recalculated_lengths is not None:
+            self.recalculated_lengths = self.recalculated_lengths[valid_mask]
+        if self.original_lengths is not None:
+            self.original_lengths = self.original_lengths[valid_mask]
         
         filtered_count = len(self.path_data)
         removed_count = original_count - filtered_count
@@ -1386,18 +1442,16 @@ class CIRCalculatorWithLoS(CIRCalculator):
         else:
             print("   LoS delays: 0 (no valid LED-PD configuration)")
 
-        # 2. Calculate NLoS delays using original path tracing method
+        # 2. Calculate NLoS delays using effective path lengths
         if self.nlos_paths is not None and len(self.nlos_paths) > 0:
-            # Temporarily set path_data to NLoS paths for parent calculation
-            original_path_data = self.path_data
-            self.path_data = self.nlos_paths
-
-            nlos_delays = super().calculate_path_delays()
-            all_delays.extend(nlos_delays)
-
-            # Restore original path_data
-            self.path_data = original_path_data
-            print(f"   NLoS delays: {len(nlos_delays)} calculated using path tracing")
+            # Use effective lengths for NLoS delay calculation
+            nlos_lengths = self.get_nlos_effective_path_lengths()
+            if len(nlos_lengths) > 0:
+                nlos_delays = nlos_lengths / 3e8  # LIGHT_SPEED constant
+                all_delays.extend(nlos_delays)
+                print(f"   NLoS delays: {len(nlos_delays)} calculated using effective path lengths")
+            else:
+                print("   NLoS delays: 0 (no effective path lengths available)")
 
         combined_delays = np.array(all_delays)
 
@@ -1407,6 +1461,107 @@ class CIRCalculatorWithLoS(CIRCalculator):
             print(f"   Delay range: {combined_delays.min()*1e9:.2f} to {combined_delays.max()*1e9:.2f} ns")
 
         return combined_delays
+
+    def calculate_channel_statistics(self):
+        """
+        Calculate important channel statistics with mixed mode support
+        Override parent method to handle LoS+NLoS mixed arrays correctly
+
+        Returns:
+            dict: Dictionary containing channel statistics
+        """
+        if self.cir_discrete is None:
+            self.calculate_cir_discrete()
+
+        # Get mixed mode data
+        received_powers = self.calculate_path_powers()
+        delays = self.calculate_path_delays()
+
+        # Ensure arrays have same length
+        if len(received_powers) != len(delays):
+            print(f"Warning: Power array length ({len(received_powers)}) != Delay array length ({len(delays)})")
+            # Take minimum length to avoid index errors
+            min_len = min(len(received_powers), len(delays))
+            if min_len == 0:
+                print("Error: No valid power/delay data available")
+                return self._get_empty_statistics()
+            
+            received_powers = received_powers[:min_len]
+            delays = delays[:min_len]
+            print(f"Adjusted arrays to common length: {min_len}")
+
+        # Check for valid data
+        if len(received_powers) == 0 or len(delays) == 0:
+            print("Warning: No valid power/delay data for statistics calculation")
+            return self._get_empty_statistics()
+
+        # Basic statistics
+        total_power = received_powers.sum()
+        if total_power <= 0:
+            print("Warning: Total power is zero or negative")
+            return self._get_empty_statistics()
+
+        mean_delay = np.average(delays, weights=received_powers)
+
+        # RMS delay spread
+        variance_delay = np.average((delays - mean_delay)**2, weights=received_powers)
+        rms_delay_spread = np.sqrt(variance_delay)
+
+        # 10-90% delay spread (common metric in communications)
+        sorted_indices = np.argsort(received_powers)[::-1]
+        sorted_powers = received_powers[sorted_indices]
+        sorted_delays = delays[sorted_indices]
+        
+        cumulative_power = np.cumsum(sorted_powers)
+        cumulative_power /= cumulative_power[-1]  # Normalize
+
+        idx_10 = np.argmax(cumulative_power >= 0.1)
+        idx_90 = np.argmax(cumulative_power >= 0.9)
+        delay_spread_10_90 = sorted_delays[idx_90] - sorted_delays[idx_10]
+
+        # Channel DC gain - use original emitted power from NLoS data if available
+        total_emitted_power = 0.0
+        if self.nlos_paths is not None and 'OriginalEmittedPower_W' in self.nlos_paths.columns:
+            total_emitted_power += self.nlos_paths['OriginalEmittedPower_W'].sum()
+        
+        # Add LoS emitted power from LED configuration
+        led_powers = [led['power_W'] for led in self.light_source_config['light_sources']]
+        total_emitted_power += sum(led_powers)
+        
+        dc_gain = total_power / total_emitted_power if total_emitted_power > 0 else 0.0
+
+        stats = {
+            'total_received_power_W': total_power,
+            'mean_delay_ns': mean_delay * 1e9,
+            'rms_delay_spread_ns': rms_delay_spread * 1e9,
+            'delay_spread_10_90_ns': delay_spread_10_90 * 1e9,
+            'channel_dc_gain': dc_gain,
+            'max_delay_ns': delays.max() * 1e9,
+            'min_delay_ns': delays.min() * 1e9,
+            'num_paths': len(delays),
+            'power_range_W': received_powers.max() - received_powers.min()
+        }
+
+        return stats
+
+    def _get_empty_statistics(self):
+        """
+        Return empty statistics dictionary for error cases
+        
+        Returns:
+            dict: Empty statistics with zero values
+        """
+        return {
+            'total_received_power_W': 0.0,
+            'mean_delay_ns': 0.0,
+            'rms_delay_spread_ns': 0.0,
+            'delay_spread_10_90_ns': 0.0,
+            'channel_dc_gain': 0.0,
+            'max_delay_ns': 0.0,
+            'min_delay_ns': 0.0,
+            'num_paths': 0,
+            'power_range_W': 0.0
+        }
 
     def analyze_los_nlos_contribution(self) -> Dict:
         """
@@ -1633,7 +1788,7 @@ class CIRCalculatorWithLoS(CIRCalculator):
             nee_label = f'NEE Paths ({len(self.nlos_paths)})'
             if self.path_length_recalculated:
                 nee_label += ' [Recalculated]'
-            plt.hist(self.nlos_paths['PathLength_m'], bins=50, alpha=0.7, color='blue', 
+            plt.hist(self.get_nlos_effective_path_lengths(), bins=50, alpha=0.7, color='blue', 
                     label=nee_label)
         
         # Plot LoS path lengths (calculated distances)
@@ -1671,7 +1826,7 @@ class CIRCalculatorWithLoS(CIRCalculator):
             if self.path_length_recalculated:
                 nee_label += ' (Recalc.)'
             
-            scatter = plt.scatter(self.nlos_paths['PathLength_m'], 
+            scatter = plt.scatter(self.get_nlos_effective_path_lengths(), 
                                 self.last_nlos_powers,
                                 alpha=0.6, s=30, 
                                 c=self.nlos_paths['ReflectionCount'],
@@ -2191,7 +2346,7 @@ QUALITY RATING:
             ax3.scatter(distances_los, los_powers, alpha=0.8, color='red', s=50, label='LoS (Formula)')
         
         if len(nee_powers) > 0 and self.nlos_paths is not None:
-            distances_nee = self.nlos_paths['PathLength_m']
+            distances_nee = self.get_nlos_effective_path_lengths()
             nee_scatter_label = 'NEE NLoS (Traced)'
             if self.path_length_recalculated:
                 nee_scatter_label = 'NEE NLoS (Recalc.)'
