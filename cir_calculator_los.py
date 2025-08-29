@@ -1158,13 +1158,18 @@ class CIRCalculatorWithLoS(CIRCalculator):
 
         print("🧮 Calculating LoS powers using pure theoretical formulas (independent of CSV data)...")
 
-        # 调试日志文件
+        # Debug log file
         debug_file = None
+        debug_path = None
         if debug:
             debug_time = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
             debug_filename = f"los_debug_{debug_time}.txt"
             try:
-                debug_file = open(debug_filename, "w", encoding="utf-8")
+                # Ensure debug directory exists and write file under ./debug
+                debug_dir = Path("debug")
+                debug_dir.mkdir(exist_ok=True)
+                debug_path = debug_dir / debug_filename
+                debug_file = open(debug_path, "w", encoding="utf-8")
                 debug_file.write("LED_ID,LED_Pos,LED_Normal,PD_Pos,PD_Normal,Distance,cos_phi,phi_deg,cos_psi,psi_deg,FOV_deg,H_los,LED_Power,Power_from_LED,Total_PD_Power\n")
             except Exception as e:
                 debug_file = None
@@ -1241,7 +1246,10 @@ class CIRCalculatorWithLoS(CIRCalculator):
                 pass
         if debug_file:
             debug_file.close()
-            print(f"[LOS DEBUG] Written to {debug_filename}")
+            try:
+                print(f"[LOS DEBUG] Written to {str(debug_path) if debug_path else debug_filename}")
+            except Exception:
+                print(f"[LOS DEBUG] Written to {debug_filename}")
 
         # Store the single calculated power value
         self.los_powers = np.array([total_power_for_pd])
