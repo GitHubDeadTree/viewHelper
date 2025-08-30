@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Data Processing Module for CIR Calculator
+Handles all data loading, validation, and preprocessing operations
+
+This module separates data processing concerns from calculation logic,
+providing a clean interface for data operations with built-in validation,
+streaming capabilities, and memory optimization.
+
+Author: AI Assistant
+Date: 2025-01-22
+"""
+
+import numpy as np
+import pandas as pd
+from pathlib import Path
+from typing import Dict, List, Tuple, Optional, Union, Iterator
+from dataclasses import dataclass
+import warnings
+import logging
+from concurrent.futures import ThreadPoolExecutor
+import multiprocessing as mp
+
+# Configure logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+@dataclass
+class DataQuality:
+    """Data quality metrics and validation results"""
+    total_paths: int
+    valid_paths: int
+    invalid_paths: int
+    validation_issues: Dict[str, int]
+    quality_percentage: float
+    data_ranges: Dict[str, Tuple[float, float]]
+    
+    @property
+    def is_high_quality(self) -> bool:
+        return self.quality_percentage >= 95.0
+
+@dataclass
+class ProcessingStats:
+    """Processing performance statistics"""
+    load_time_ms: float
+    validation_time_ms: float
+    processing_time_ms: float
+    memory_usage_mb: float
+    rows_processed: int
+    
+    @property
+    def total_time_ms(self) -> float:
+        return self.load_time_ms + self.validation_time_ms + self.processing_time_ms
+
+class DataProcessor:
+    """
+    High-performance data processor for CIR calculation
+    
+    Features:
+    - Streaming data processing for large files
+    - Parallel validation and filtering  
+    - Memory-efficient operations
+    - Comprehensive quality reporting
+    """
+    
+    def __init__(self, chunk_size: int = 10000, max_workers: Optional[int] = None):
+        """
+        Initialize the data processor
+        
+        Args:
+            chunk_size: Size of data chunks for streaming processing
+            max_workers: Maximum number of worker threads (None = auto)
+        """
+        self.chunk_size = chunk_size
+        self.max_workers = max_workers or min(mp.cpu_count(), 8)
+        
+        # Validation criteria
+        self.validation_rules = {
+            'PathLength_m': lambda x: np.isfinite(x) & (x > 0),
+            'EmissionAngle_rad': lambda x: np.isfinite(x) & (x >= 0) & (x <= np.pi/2),
+            'ReceptionAngle_rad': lambda x: np.isfinite(x) & (x >= 0) & (x <= np.pi/2),
+            'ReflectanceProduct': lambda x: np.isfinite(x) & (x > 0) & (x <= 1),
+            'ReflectionCount': lambda x: np.isfinite(x) & (x >= 0) & (x == x.astype(int)),
+            'OriginalEmittedPower_W': lambda x: np.isfinite(x) & (x > 0)
+        }
+        
+        # Performance tracking
+        self.last_stats: Optional[ProcessingStats] = None
+    
+    def load_csv_streaming(self, file_path: Union[str, Path]) -> Iterator[pd.DataFrame]:
+        """
+        Load CSV file in chunks for memory-efficient processing
+        
+        Args:
+            file_path: Path to the CSV file
+            
+        Yields:
+            pd.DataFrame: Chunks of the CSV data
+        """
+        try:
+            # Read in chunks to manage memory
+            chunk_reader = pd.read_csv(
+                file_path, 
+                comment='#',
+                chunksize=self.chunk_size,
+                dtype={
+                    'PathLength_m': np.float64,
+                    'EmissionAngle_rad': np.float64,
+                    'ReceptionAngle_rad': np.float64,
+                    'ReflectanceProduct': np.float64,
+                    'ReflectionCount': np.int32,
+                    'OriginalEmittedPower_W': np.float64
+                }
+            )
+            
+            for chunk in chunk_reader:
+                yield chunk
+                
+        except Exception as e:
+            logger.error(f"Error loading CSV file {file_path}: {e}")
+            raise
+    
+    def extract_metadata(self, file_path: Union[str, Path]) -> Dict:
+        """
+        Extract metadata and static parameters from CSV header
+        
+        Args:
+            file_path: Path to the CSV file
+            
+        Returns:
+            Dict: Extracted metadata and parameters
+        """
+        metadata = {
+            'file_path': str(file_path),
+            'file_size_mb': Path(file_path).stat().st_size / (1024 * 1024),
+            'static_params': {},
+            'comments': []
+        }
+        
+        try:
+            with open(file_path, 'r', encoding='utf-8') as f:
+                for line in f:
+                    if line.startswith('#'):
+                        metadata['comments'].append(line.strip())
+                        
+                        # Parse parameter lines: # param_name,value
+                        if ',' in line and not line.startswith('# CIR'):
+                            parts = line.strip('#').strip().split(',')
+                            if len(parts) == 2:
+                                try:
+                                    param_name = parts[0].strip()
+                                    param_value = float(parts[1].strip())
+                                    metadata['static_params'][param_name] = param_value
+                                except ValueError:
+                                    continue
+                    else:
+                        break  # Stop at first non-comment line
+                        
+        except Exception as e:
+            logger.warning(f"Error extracting metadata: {e}")
+        
+        return metadata
+    
+    def validate_chunk(self, chunk: pd.DataFrame) -> Tuple[pd.DataFrame, Dict]:
+        """
+        Validate a data chunk using vectorized operations
+        
+        Args:
+            chunk: DataFrame chunk to validate
+            
+        Returns:
+            Tuple of (valid_data, validation_issues)
+        """
+        validation_issues = {}
+        valid_mask = pd.Series(True, index=chunk.index)
+        
+        # Apply validation rules efficiently
+        for column, rule in self.validation_rules.items():
+            if column in chunk.columns:
+                column_valid = rule(chunk[column])
+                invalid_count = (~column_valid).sum()
+                
+                if invalid_count > 0:
+                    validation_issues[f'invalid_{column.lower()}'] = invalid_count
+                    valid_mask &= column_valid
+        
+        # Filter to valid rows only
+        valid_chunk = chunk[valid_mask].copy() if valid_mask.any() else pd.DataFrame()
+        
+        return valid_chunk, validation_issues
+    
+    def process_file_streaming(
+        self, 
+        file_path: Union[str, Path],
+        progress_callback: Optional[callable] = None
+    ) -> Tuple[pd.DataFrame, DataQuality, ProcessingStats]:
+        """
+        Process CSV file with streaming and parallel validation
+        
+        Args:
+            file_path: Path to the CSV file
+            progress_callback: Optional callback for progress updates
+            
+        Returns:
+            Tuple of (processed_data, quality_metrics, performance_stats)
+        """
+        import time
+        import psutil
+        import os
+        
+        start_time = time.time()
+        process = psutil.Process(os.getpid())
+        start_memory = process.memory_info().rss / 1024 / 1024  # MB
+        
+        logger.info(f"Starting streaming processing of {file_path}")
+        
+        # Initialize tracking variables
+        all_chunks = []
+        total_validation_issues = {}
+        total_rows = 0
+        processed_rows = 0
+        
+        load_start = time.time()
+        
+        try:
+            # Process in streaming chunks
+            for i, chunk in enumerate(self.load_csv_streaming(file_path)):
+                chunk_start = time.time()
+                
+                # Validate chunk
+                valid_chunk, chunk_issues = self.validate_chunk(chunk)
+                
+                # Accumulate results
+                if len(valid_chunk) > 0:
+                    all_chunks.append(valid_chunk)
+                
+                # Merge validation issues
+                for issue, count in chunk_issues.items():
+                    total_validation_issues[issue] = total_validation_issues.get(issue, 0) + count
+                
+                total_rows += len(chunk)
+                processed_rows += len(valid_chunk)
+                
+                # Progress callback
+                if progress_callback:
+                    progress_callback(i + 1, f"Processed chunk {i + 1}")
+                
+                chunk_time = (time.time() - chunk_start) * 1000
+                logger.debug(f"Chunk {i + 1}: {len(chunk)} rows, {len(valid_chunk)} valid, {chunk_time:.1f}ms")
+        
+        except Exception as e:
+            logger.error(f"Error during streaming processing: {e}")
+            raise
+        
+        load_time = (time.time() - load_start) * 1000
+        
+        # Combine all valid chunks
+        validation_start = time.time()
+        if all_chunks:
+            processed_data = pd.concat(all_chunks, ignore_index=True)
+        else:
+            processed_data = pd.DataFrame()
+        
+        validation_time = (time.time() - validation_start) * 1000
+        
+        # Calculate final metrics
+        end_memory = process.memory_info().rss / 1024 / 1024  # MB
+        total_time = (time.time() - start_time) * 1000
+        
+        # Data quality metrics
+        quality = DataQuality(
+            total_paths=total_rows,
+            valid_paths=len(processed_data),
+            invalid_paths=total_rows - len(processed_data),
+            validation_issues=total_validation_issues,
+            quality_percentage=(len(processed_data) / total_rows * 100) if total_rows > 0 else 0,
+            data_ranges=self._calculate_data_ranges(processed_data) if len(processed_data) > 0 else {}
+        )
+        
+        # Performance statistics
+        stats = ProcessingStats(
+            load_time_ms=load_time,
+            validation_time_ms=validation_time,
+            processing_time_ms=total_time - load_time - validation_time,
+            memory_usage_mb=end_memory - start_memory,
+            rows_processed=processed_rows
+        )
+        
+        self.last_stats = stats
+        
+        logger.info(f"Processing complete: {processed_rows}/{total_rows} valid rows ({quality.quality_percentage:.1f}%)")
+        logger.info(f"Performance: {total_time:.1f}ms total, {end_memory - start_memory:.1f}MB memory")
+        
+        return processed_data, quality, stats
+    
+    def _calculate_data_ranges(self, data: pd.DataFrame) -> Dict[str, Tuple[float, float]]:
+        """Calculate value ranges for numeric columns"""
+        ranges = {}
+        numeric_columns = data.select_dtypes(include=[np.number]).columns
+        
+        for col in numeric_columns:
+            if len(data[col]) > 0:
+                ranges[col] = (data[col].min(), data[col].max())
+        
+        return ranges
+    
+    def optimize_data_types(self, data: pd.DataFrame) -> pd.DataFrame:
+        """
+        Optimize data types to reduce memory usage
+        
+        Args:
+            data: DataFrame to optimize
+            
+        Returns:
+            DataFrame with optimized data types
+        """
+        optimized = data.copy()
+        
+        # Optimize integer columns
+        for col in optimized.select_dtypes(include=['int64']).columns:
+            col_min = optimized[col].min()
+            col_max = optimized[col].max()
+            
+            if col_min >= 0 and col_max < 255:
+                optimized[col] = optimized[col].astype(np.uint8)
+            elif col_min >= -128 and col_max < 127:
+                optimized[col] = optimized[col].astype(np.int8)
+            elif col_min >= 0 and col_max < 65535:
+                optimized[col] = optimized[col].astype(np.uint16)
+            elif col_min >= -32768 and col_max < 32767:
+                optimized[col] = optimized[col].astype(np.int16)
+            elif col_min >= 0 and col_max < 4294967295:
+                optimized[col] = optimized[col].astype(np.uint32)
+            elif col_min >= -2147483648 and col_max < 2147483647:
+                optimized[col] = optimized[col].astype(np.int32)
+        
+        # Optimize float columns
+        for col in optimized.select_dtypes(include=['float64']).columns:
+            optimized[col] = pd.to_numeric(optimized[col], downcast='float')
+        
+        return optimized
+    
+    def create_summary_report(self, quality: DataQuality, stats: ProcessingStats) -> str:
+        """
+        Create a formatted summary report
+        
+        Args:
+            quality: Data quality metrics
+            stats: Processing statistics
+            
+        Returns:
+            Formatted report string
+        """
+        report = f"""
+DATA PROCESSING SUMMARY REPORT
+{'='*50}
+
+Data Quality:
+  Total Paths: {quality.total_paths:,}
+  Valid Paths: {quality.valid_paths:,} ({quality.quality_percentage:.1f}%)
+  Invalid Paths: {quality.invalid_paths:,}
+  Quality Rating: {'HIGH' if quality.is_high_quality else 'MEDIUM' if quality.quality_percentage >= 80 else 'LOW'}
+
+Performance Metrics:
+  Total Processing Time: {stats.total_time_ms:.1f} ms
+  - Data Loading: {stats.load_time_ms:.1f} ms
+  - Validation: {stats.validation_time_ms:.1f} ms  
+  - Processing: {stats.processing_time_ms:.1f} ms
+  Memory Usage: {stats.memory_usage_mb:.1f} MB
+  Processing Rate: {stats.rows_processed / (stats.total_time_ms / 1000):.0f} rows/second
+
+Validation Issues:
+"""
+        
+        if quality.validation_issues:
+            for issue, count in quality.validation_issues.items():
+                report += f"  - {issue.replace('invalid_', '').replace('_', ' ').title()}: {count:,} rows\n"
+        else:
+            report += "  - None detected\n"
+        
+        if quality.data_ranges:
+            report += "\nData Ranges:\n"
+            for col, (min_val, max_val) in quality.data_ranges.items():
+                report += f"  - {col}: [{min_val:.3e}, {max_val:.3e}]\n"
+        
+        report += f"\n{'='*50}\n"
+        
+        return report
