@@ -25,7 +25,7 @@ from datetime import datetime
 # Import refactored modules
 from .data_processor import DataProcessor, DataQuality, ProcessingStats
 from .calculation_engine import VectorizedPathEngine, CalculationResult, ChannelParameters
-from .los_calculator import LoSCalculator, LEDConfiguration, PhotoDetectorConfiguration
+from .los_calculator import LoSCalculator, LEDConfiguration, PhotoDetectorConfiguration, LoSCalculationResult
 from .performance_optimizer import PerformanceOptimizer
 from ..persistence.data_store import DataStore, CIRResultData, StorageConfig
 from ..persistence.cache_manager import CacheManager
@@ -338,7 +338,7 @@ class CIRWorkflowOrchestrator:
             )
         
         # Check disk space
-        disk_usage = psutil.disk_usage(self.output_base_dir)
+        disk_usage = psutil.disk_usage(str(self.output_base_dir))
         available_disk_gb = disk_usage.free / 1024**3
         
         if available_disk_gb < 1.0:
@@ -396,8 +396,17 @@ class CIRWorkflowOrchestrator:
         # Execute path-based calculation for NLoS paths
         nlos_data = data[data['ReflectionCount'] > 0]
         if len(nlos_data) > 0:
-            nlos_result = self.path_engine.calculate_cir(
-                nlos_data, channel_params, self.config.system.time_resolution
+            # Calculate powers and delays separately
+            nlos_powers = self.path_engine.calculate_powers(nlos_data, channel_params)
+            nlos_delays = self.path_engine.calculate_delays(nlos_data, channel_params) 
+            nlos_gains = nlos_powers / nlos_data['OriginalEmittedPower_W'].values  # Path gains
+            
+            nlos_result = CalculationResult(
+                received_powers=nlos_powers,
+                propagation_delays=nlos_delays,
+                path_gains=nlos_gains,
+                computation_time_ms=0,  # Will calculate properly later
+                paths_processed=len(nlos_data)
             )
         else:
             nlos_result = CalculationResult(

@@ -324,7 +324,11 @@ Examples:
         elif args.verbose:
             logging.getLogger().setLevel(logging.INFO)
         else:
-            logging.getLogger().setLevel(logging.WARNING)
+            # Default: show INFO for dry-run and important operations, WARNING otherwise
+            if hasattr(args, 'dry_run') and args.dry_run:
+                logging.getLogger().setLevel(logging.INFO)
+            else:
+                logging.getLogger().setLevel(logging.WARNING)
     
     def print_usage_example(self):
         """Print usage examples for user guidance"""
