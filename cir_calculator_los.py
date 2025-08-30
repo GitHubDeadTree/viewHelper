@@ -2639,6 +2639,9 @@ NEE ENHANCEMENTS:
             # 6. Link budget analysis
             results['link_budget'] = self.evaluate_link_budget()
 
+            # 6.5 LoS/NLoS contribution analysis (persist to results)
+            results['los_nlos_analysis'] = self.analyze_los_nlos_contribution()
+
             # 7. Overall quality score
             results['quality_score'] = self.calculate_quality_score(results)
 
@@ -2654,6 +2657,25 @@ NEE ENHANCEMENTS:
                 'evaluation_success': True,
                 'validation_applied': True
             }
+
+            # 9. Persist representative LoS geometry (angles & distance)
+            try:
+                if self.los_geometric_data is None:
+                    self.calculate_los_geometric_data()
+                if (self.los_geometric_data is not None and
+                    'emission_angles_deg' in self.los_geometric_data and
+                    'reception_angles_deg' in self.los_geometric_data and
+                    'distances_m' in self.los_geometric_data and
+                    len(self.los_geometric_data['emission_angles_deg']) > 0 and
+                    len(self.los_geometric_data['reception_angles_deg']) > 0 and
+                    len(self.los_geometric_data['distances_m']) > 0):
+                    results['los_geometry'] = {
+                        'emission_angle_deg': float(self.los_geometric_data['emission_angles_deg'][0]),
+                        'reception_angle_deg': float(self.los_geometric_data['reception_angles_deg'][0]),
+                        'distance_m': float(self.los_geometric_data['distances_m'][0])
+                    }
+            except Exception:
+                pass
 
         except Exception as e:
             print(f"Error during comprehensive evaluation: {e}")
@@ -2685,14 +2707,33 @@ NEE ENHANCEMENTS:
         # --- 新增：LOS功率和时延输出 ---
         los_power_col = np.zeros_like(self.cir_discrete)
         los_delay_col = np.zeros_like(self.cir_discrete)
+        # 新增：代表性 LoS 发射/接收角（度）列
+        los_emission_deg_col = np.zeros_like(self.cir_discrete)
+        los_reception_deg_col = np.zeros_like(self.cir_discrete)
         if self.los_powers is not None and self.los_delays is not None and len(self.los_powers) == len(self.los_delays):
             for los_power, los_delay in zip(self.los_powers, self.los_delays):
                 bin_index = int(los_delay / (self.time_axis[1] - self.time_axis[0])) if len(self.time_axis) > 1 else 0
                 if 0 <= bin_index < len(los_power_col):
                     los_power_col[bin_index] += los_power
                     los_delay_col[bin_index] = los_delay * 1e9  # 单位ns
+                    # 若几何数据存在，将角度写入同一 bin
+                    try:
+                        if self.los_geometric_data is None:
+                            self.calculate_los_geometric_data()
+                        if (self.los_geometric_data is not None and
+                            'emission_angles_deg' in self.los_geometric_data and
+                            'reception_angles_deg' in self.los_geometric_data and
+                            len(self.los_geometric_data['emission_angles_deg']) > 0 and
+                            len(self.los_geometric_data['reception_angles_deg']) > 0):
+                            los_emission_deg_col[bin_index] = float(self.los_geometric_data['emission_angles_deg'][0])
+                            los_reception_deg_col[bin_index] = float(self.los_geometric_data['reception_angles_deg'][0])
+                    except Exception:
+                        pass
         cir_df['LOS_Power_W'] = los_power_col
         cir_df['LOS_Delay_ns'] = los_delay_col
+        # 新增列：代表性 LoS 的发射/接收角（度）
+        cir_df['LOS_EmissionAngle_deg'] = los_emission_deg_col
+        cir_df['LOS_ReceptionAngle_deg'] = los_reception_deg_col
         # --- END ---
 
         # Add metadata as comments
@@ -2807,6 +2848,15 @@ NEE ENHANCEMENTS:
             freq = evaluation_results['frequency']
             print(f"\nFrequency Domain:")
             print(f"  Coherence bandwidth: {freq.get('coherence_bandwidth_MHz', 0):.1f} MHz")
+
+        # LoS/NEE contribution analysis
+        if 'los_nlos_analysis' in evaluation_results:
+            lna = evaluation_results['los_nlos_analysis']
+            print(f"\nLoS/NEE Contribution:")
+            print(f"  LoS paths: {lna.get('los_paths_count', 0):,}")
+            print(f"  NLoS paths: {lna.get('nlos_paths_count', 0):,}")
+            print(f"  LoS total power: {lna.get('los_total_power_W', 0.0):.2e} W ({lna.get('los_power_ratio', 0.0)*100:.1f}%)")
+            print(f"  NLoS total power: {lna.get('nlos_total_power_W', 0.0):.2e} W ({lna.get('nlos_power_ratio', 0.0)*100:.1f}%)")
 
         print("="*60)
     
