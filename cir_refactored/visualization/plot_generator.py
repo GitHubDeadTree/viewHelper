@@ -193,7 +193,7 @@ class CIRPlotGenerator(PlotGenerator):
         saved_paths = []
         
         # Convert time to nanoseconds for better readability
-        time_ns = time_axis * 1e9
+        time_ns = np.asarray(time_axis) * 1e9
         
         if linear_and_log:
             # Create subplot with linear and log scales
@@ -317,7 +317,7 @@ class CIRPlotGenerator(PlotGenerator):
         
         fig, ax = self.create_figure(config)
         
-        delays_ns = delays * 1e9  # Convert to nanoseconds
+        delays_ns = np.asarray(delays) * 1e9  # Convert to nanoseconds
         
         scatter = ax.scatter(delays_ns, powers, c=powers, cmap='viridis',
                            s=self.theme.marker_size * 2, alpha=0.6)
@@ -338,7 +338,7 @@ class ComparisonPlotGenerator(PlotGenerator):
         """Generate LoS vs NLoS CIR comparison plot"""
         fig, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=(12, 12))
         
-        time_ns = time_axis * 1e9
+        time_ns = np.asarray(time_axis) * 1e9
         
         # LoS component
         ax1.plot(time_ns, los_cir, color=self.theme.line_colors[0],

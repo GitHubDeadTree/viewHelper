@@ -420,10 +420,29 @@ class CIRWorkflowOrchestrator:
         # Execute LoS theoretical calculation
         los_result = self._calculate_los_component()
         
-        # Combine results
-        combined_powers = np.concatenate([los_result.received_powers, nlos_result.received_powers])
-        combined_delays = np.concatenate([los_result.propagation_delays, nlos_result.propagation_delays])
-        combined_gains = np.concatenate([los_result.channel_gains, nlos_result.path_gains])
+        # Combine results with length validation
+        logger.debug(f"LoS results - Powers: {len(los_result.received_powers)}, Delays: {len(los_result.propagation_delays)}, Gains: {len(los_result.channel_gains)}")
+        logger.debug(f"NLoS results - Powers: {len(nlos_result.received_powers)}, Delays: {len(nlos_result.propagation_delays)}, Gains: {len(nlos_result.path_gains)}")
+        
+        # Ensure all arrays are numpy arrays and handle empty cases
+        los_powers = np.asarray(los_result.received_powers)
+        los_delays = np.asarray(los_result.propagation_delays)  
+        los_gains = np.asarray(los_result.channel_gains)
+        nlos_powers = np.asarray(nlos_result.received_powers)
+        nlos_delays = np.asarray(nlos_result.propagation_delays)
+        nlos_gains = np.asarray(nlos_result.path_gains)
+        
+        # Combine arrays safely
+        combined_powers = np.concatenate([los_powers, nlos_powers]) if len(los_powers) > 0 or len(nlos_powers) > 0 else np.array([])
+        combined_delays = np.concatenate([los_delays, nlos_delays]) if len(los_delays) > 0 or len(nlos_delays) > 0 else np.array([])
+        combined_gains = np.concatenate([los_gains, nlos_gains]) if len(los_gains) > 0 or len(nlos_gains) > 0 else np.array([])
+        
+        # Validate combined arrays have same length
+        if not (len(combined_powers) == len(combined_delays) == len(combined_gains)):
+            raise CalculationError(
+                f"Array length mismatch: powers({len(combined_powers)}), "
+                f"delays({len(combined_delays)}), gains({len(combined_gains)})"
+            )
         
         # Generate time axis and discrete CIR
         if len(combined_delays) > 0:
@@ -580,13 +599,28 @@ class CIRWorkflowOrchestrator:
         """Export results in multiple formats with graceful error handling"""
         export_files = {}
         
+        # Separate data formats from image formats
+        data_formats = ['csv', 'json', 'hdf5', 'excel']
+        image_formats = ['png', 'pdf', 'svg']
+        
         for format_type in self.config.export.formats:
             try:
-                export_path = output_dir / f"{name}_export"
-                metadata = self.export_service.export_data(
-                    results.to_dict(), name, format_type
-                )
-                export_files[format_type] = Path(metadata.source_name)
+                if format_type in data_formats:
+                    # Use export service for data formats
+                    export_path = output_dir / f"{name}_export"
+                    metadata = self.export_service.export_data(
+                        results.to_dict(), name, format_type
+                    )
+                    export_files[format_type] = Path(metadata.source_name)
+                    
+                elif format_type in image_formats:
+                    # Image formats are handled by visualization generation
+                    logger.info(f"Image format {format_type} handled by visualization system")
+                    continue
+                    
+                else:
+                    logger.warning(f"Unknown export format: {format_type}")
+                    continue
                 
             except Exception as e:
                 logger.warning(f"Export to {format_type} failed: {e}")

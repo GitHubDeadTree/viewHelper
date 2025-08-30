@@ -89,20 +89,34 @@ class CSVExporter:
                 )
                 
             elif isinstance(data, dict) and 'cir_discrete' in data:
-                # Export CIR results
-                df_data = {}
+                # Export CIR results - handle different array lengths
                 
+                # Separate time-domain CIR and path data (different lengths)
+                cir_data = {}
                 if 'time_axis' in data and data['time_axis'] is not None:
-                    df_data['Time_ns'] = np.array(data['time_axis']) * 1e9  # Convert to ns
-                
+                    cir_data['Time_ns'] = np.array(data['time_axis']) * 1e9
                 if 'cir_discrete' in data and data['cir_discrete'] is not None:
-                    df_data['CIR_Power_W'] = data['cir_discrete']
+                    cir_data['CIR_Power_W'] = data['cir_discrete']
                 
+                path_data = {}
                 if 'received_powers' in data and data['received_powers'] is not None:
-                    df_data['Received_Powers_W'] = data['received_powers']
-                
+                    path_data['Received_Powers_W'] = data['received_powers']
                 if 'propagation_delays' in data and data['propagation_delays'] is not None:
-                    df_data['Propagation_Delays_s'] = data['propagation_delays']
+                    path_data['Propagation_Delays_s'] = data['propagation_delays']
+                if 'path_gains' in data and data['path_gains'] is not None:
+                    path_data['Path_Gains'] = data['path_gains']
+                
+                # Create separate files for different data types
+                if cir_data:
+                    cir_df = pd.DataFrame(cir_data)
+                    cir_path = file_path.with_suffix('').with_suffix('_cir.csv')
+                    cir_df.to_csv(cir_path, index=False, float_format=f'%.{config.decimal_precision}f')
+                
+                # Use path data for main export (more relevant for analysis)
+                if path_data:
+                    df_data = path_data
+                else:
+                    df_data = cir_data if cir_data else {'time': [0], 'power': [0]}
                 
                 df = pd.DataFrame(df_data)
                 df.to_csv(
