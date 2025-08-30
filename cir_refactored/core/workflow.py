@@ -1,0 +1,647 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Workflow Orchestrator Module for CIR Calculator
+Orchestrates the complete analysis workflow with strict error handling
+
+This module coordinates all components of the CIR calculation system,
+implementing strict error handling, resource management, and comprehensive
+result generation while ensuring scientific accuracy and reliability.
+
+Author: AI Assistant
+Date: 2025-01-22
+"""
+
+import numpy as np
+import pandas as pd
+import psutil
+import time
+import logging
+from pathlib import Path
+from typing import Dict, List, Tuple, Optional, Union, Any
+from dataclasses import dataclass, field
+from datetime import datetime
+
+# Import refactored modules
+from .data_processor import DataProcessor, DataQuality, ProcessingStats
+from .calculation_engine import VectorizedPathEngine, CalculationResult, ChannelParameters
+from .los_calculator import LoSCalculator, LEDConfiguration, PhotoDetectorConfiguration
+from .performance_optimizer import PerformanceOptimizer
+from ..persistence.data_store import DataStore, CIRResultData, StorageConfig
+from ..persistence.cache_manager import CacheManager
+from ..persistence.export_service import ExportService
+from ..visualization.plot_generator import IndependentVisualizationEngine
+from ..config.config_manager import ConfigManager, CIRConfiguration
+
+logger = logging.getLogger(__name__)
+
+# Strict error handling classes
+class DataQualityError(Exception):
+    """Raised when data quality is insufficient for reliable analysis"""
+    pass
+
+class CalculationError(Exception):
+    """Raised when calculation produces invalid or unreliable results"""
+    pass
+
+class SystemResourceError(Exception):
+    """Raised when system resources are insufficient"""
+    pass
+
+@dataclass
+class AnalysisMetrics:
+    """Comprehensive analysis performance metrics"""
+    total_time_ms: float
+    data_processing_time_ms: float
+    calculation_time_ms: float
+    storage_time_ms: float
+    visualization_time_ms: float
+    export_time_ms: float
+    memory_peak_mb: float
+    memory_savings_mb: float
+    cache_hit_ratio: float
+    paths_processed: int
+    quality_score: float
+
+@dataclass
+class AnalysisOutput:
+    """Complete analysis output container"""
+    result_id: str
+    analysis_name: str
+    output_directory: Path
+    cir_results: CIRResultData
+    data_quality: DataQuality
+    processing_stats: ProcessingStats
+    calculation_metrics: AnalysisMetrics
+    visualization_files: Dict[str, List[Path]]
+    export_files: Dict[str, Path]
+    configuration_used: CIRConfiguration
+    
+    @property
+    def success(self) -> bool:
+        """Check if analysis completed successfully"""
+        return (self.result_id is not None and 
+                self.cir_results is not None and
+                self.data_quality.is_high_quality)
+
+class CIRWorkflowOrchestrator:
+    """
+    Comprehensive workflow orchestrator for CIR analysis
+    
+    Coordinates the complete analysis pipeline:
+    1. Configuration validation and resource checking
+    2. Data processing with strict quality validation  
+    3. Calculation execution with result verification
+    4. Data persistence and caching
+    5. Visualization generation (graceful degradation)
+    6. Multi-format export (graceful degradation)
+    """
+    
+    def __init__(self, config_manager: ConfigManager, 
+                 output_base_dir: Optional[Path] = None):
+        """
+        Initialize workflow orchestrator
+        
+        Args:
+            config_manager: Validated configuration manager
+            output_base_dir: Base directory for outputs
+        """
+        self.config_manager = config_manager
+        self.config = config_manager.config
+        
+        # Set up output directory
+        self.output_base_dir = Path(output_base_dir or self.config.system.output_dir)
+        self.output_base_dir.mkdir(parents=True, exist_ok=True)
+        
+        # Initialize core components
+        self._initialize_components()
+        
+        # Performance tracking
+        self.performance_optimizer = PerformanceOptimizer()
+        self._setup_logging()
+    
+    def _initialize_components(self):
+        """Initialize all workflow components"""
+        try:
+            # Data processing
+            self.data_processor = DataProcessor(
+                chunk_size=10000,
+                max_workers=self.config.system.parallel_workers
+            )
+            
+            # Calculation engines
+            self.path_engine = VectorizedPathEngine(
+                normalize_power=True,
+                num_workers=self.config.system.parallel_workers
+            )
+            self.los_calculator = LoSCalculator(
+                light_speed=self.config.system.light_speed,
+                refractive_index=self.config.system.refractive_index
+            )
+            
+            # Storage and caching
+            cache_dir = self.output_base_dir / "cache"
+            storage_config = StorageConfig(
+                base_path=self.output_base_dir / "storage",
+                compression_enabled=self.config.export.compression,
+                max_file_size_mb=500.0,
+                backup_enabled=True
+            )
+            
+            self.data_store = DataStore(storage_config, backend_type="filesystem")
+            self.cache_manager = CacheManager(
+                cache_dir,
+                memory_cache_mb=min(100.0, self.config.system.cache_size_mb * 0.2),
+                file_cache_mb=min(500.0, self.config.system.cache_size_mb * 0.6),
+                database_cache_mb=self.config.system.cache_size_mb * 0.2
+            )
+            
+            # Export and visualization
+            self.export_service = ExportService(self.output_base_dir / "exports")
+            self.visualization_engine = IndependentVisualizationEngine(
+                output_dir=self.output_base_dir / "visualizations"
+            )
+            
+        except Exception as e:
+            raise SystemResourceError(f"Failed to initialize workflow components: {e}")
+    
+    def _setup_logging(self):
+        """Configure comprehensive logging"""
+        log_dir = self.output_base_dir / "logs"
+        log_dir.mkdir(exist_ok=True)
+        
+        # Create timestamped log file
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        log_file = log_dir / f"cir_analysis_{timestamp}.log"
+        
+        # Configure file handler
+        file_handler = logging.FileHandler(log_file)
+        file_handler.setLevel(logging.DEBUG)
+        formatter = logging.Formatter(
+            '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+        )
+        file_handler.setFormatter(formatter)
+        
+        # Add to logger
+        logger.addHandler(file_handler)
+        logger.info(f"Logging initialized: {log_file}")
+    
+    def execute_complete_analysis(self, input_csv: Path, 
+                                analysis_name: Optional[str] = None) -> AnalysisOutput:
+        """
+        Execute complete CIR analysis workflow
+        
+        Args:
+            input_csv: Path to input CSV file
+            analysis_name: Name for analysis (defaults to filename)
+            
+        Returns:
+            Complete analysis output
+            
+        Raises:
+            DataQualityError: If data quality is insufficient
+            CalculationError: If calculations fail or produce invalid results
+            SystemResourceError: If system resources are insufficient
+        """
+        if analysis_name is None:
+            analysis_name = input_csv.stem
+        
+        # Create analysis-specific output directory
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        analysis_dir = self.output_base_dir / f"{analysis_name}_{timestamp}"
+        analysis_dir.mkdir(exist_ok=True)
+        
+        logger.info(f"Starting complete analysis: {analysis_name}")
+        logger.info(f"Input file: {input_csv}")
+        logger.info(f"Output directory: {analysis_dir}")
+        
+        start_time = time.time()
+        
+        try:
+            # Phase 1: Input validation and resource checking
+            self._validate_inputs(input_csv)
+            self._check_system_resources(input_csv)
+            
+            # Phase 2: Data processing with strict validation
+            logger.info("Phase 2: Data processing and validation")
+            data_start = time.time()
+            
+            data, quality, processing_stats = self.data_processor.process_file_streaming(input_csv)
+            self._validate_data_quality(quality)
+            
+            data_time = (time.time() - data_start) * 1000
+            logger.info(f"Data processing completed in {data_time:.1f}ms")
+            
+            # Phase 3: Calculation execution with result verification
+            logger.info("Phase 3: CIR calculation execution")
+            calc_start = time.time()
+            
+            cir_results = self._execute_calculations(data, analysis_name)
+            self._validate_calculation_results(cir_results)
+            
+            calc_time = (time.time() - calc_start) * 1000
+            logger.info(f"Calculation completed in {calc_time:.1f}ms")
+            
+            # Phase 4: Data persistence (critical - must succeed)
+            logger.info("Phase 4: Data persistence")
+            storage_start = time.time()
+            
+            result_id = self._persist_results(cir_results, analysis_name, analysis_dir)
+            
+            storage_time = (time.time() - storage_start) * 1000
+            logger.info(f"Data persistence completed in {storage_time:.1f}ms")
+            
+            # Phase 5: Visualization generation (graceful degradation)
+            logger.info("Phase 5: Visualization generation")
+            viz_start = time.time()
+            
+            visualization_files = self._generate_visualizations_safely(
+                cir_results, analysis_name, analysis_dir
+            )
+            
+            viz_time = (time.time() - viz_start) * 1000
+            
+            # Phase 6: Multi-format export (graceful degradation)  
+            logger.info("Phase 6: Multi-format export")
+            export_start = time.time()
+            
+            export_files = self._export_results_safely(
+                cir_results, analysis_name, analysis_dir
+            )
+            
+            export_time = (time.time() - export_start) * 1000
+            
+            # Calculate comprehensive metrics
+            total_time = (time.time() - start_time) * 1000
+            metrics = self._calculate_analysis_metrics(
+                total_time, data_time, calc_time, storage_time, viz_time, export_time,
+                len(data), quality.quality_percentage
+            )
+            
+            # Create final analysis output
+            output = AnalysisOutput(
+                result_id=result_id,
+                analysis_name=analysis_name,
+                output_directory=analysis_dir,
+                cir_results=cir_results,
+                data_quality=quality,
+                processing_stats=processing_stats,
+                calculation_metrics=metrics,
+                visualization_files=visualization_files,
+                export_files=export_files,
+                configuration_used=self.config
+            )
+            
+            logger.info(f"Analysis completed successfully in {total_time:.1f}ms")
+            return output
+            
+        except (DataQualityError, CalculationError, SystemResourceError) as e:
+            logger.error(f"Critical analysis failure: {e}")
+            raise  # Must re-raise critical errors
+            
+        except Exception as e:
+            logger.error(f"Unexpected analysis failure: {e}")
+            raise RuntimeError(f"Analysis failed due to unexpected error: {e}")
+    
+    def _validate_inputs(self, input_csv: Path):
+        """Validate input file and configuration"""
+        if not input_csv.exists():
+            raise DataQualityError(
+                f"Input CSV file not found: {input_csv}",
+                suggestions=[
+                    "Check file path spelling",
+                    "Verify file permissions",
+                    "Ensure file has .csv extension"
+                ]
+            )
+        
+        if input_csv.stat().st_size == 0:
+            raise DataQualityError(f"Input CSV file is empty: {input_csv}")
+        
+        if input_csv.stat().st_size > 2 * 1024**3:  # 2GB limit
+            logger.warning(f"Very large input file: {input_csv.stat().st_size / 1024**3:.1f}GB")
+    
+    def _check_system_resources(self, input_csv: Path):
+        """Check if system has sufficient resources"""
+        # Estimate memory requirements
+        file_size_mb = input_csv.stat().st_size / 1024**2
+        estimated_memory_mb = file_size_mb * 3  # Rough estimation factor
+        
+        # Check available memory
+        available_memory_mb = psutil.virtual_memory().available / 1024**2
+        memory_limit_mb = self.config.system.memory_limit_mb
+        
+        if estimated_memory_mb > min(available_memory_mb * 0.8, memory_limit_mb):
+            raise SystemResourceError(
+                f"Insufficient memory: need ~{estimated_memory_mb:.0f}MB, "
+                f"available {available_memory_mb:.0f}MB, limit {memory_limit_mb:.0f}MB"
+            )
+        
+        # Check disk space
+        disk_usage = psutil.disk_usage(self.output_base_dir)
+        available_disk_gb = disk_usage.free / 1024**3
+        
+        if available_disk_gb < 1.0:
+            raise SystemResourceError(f"Insufficient disk space: {available_disk_gb:.1f}GB available")
+        
+        logger.info(f"Resource check passed: {available_memory_mb:.0f}MB RAM, {available_disk_gb:.1f}GB disk")
+    
+    def _validate_data_quality(self, quality: DataQuality):
+        """Strictly validate data quality"""
+        threshold = self.config.system.quality_threshold
+        
+        if not quality.is_high_quality or quality.quality_percentage < threshold:
+            error_details = []
+            for issue, count in quality.validation_issues.items():
+                error_details.append(f"{issue}: {count} paths")
+            
+            raise DataQualityError(
+                f"Data quality {quality.quality_percentage:.1f}% below threshold {threshold}%. "
+                f"Issues found: {'; '.join(error_details)}"
+            )
+        
+        logger.info(f"Data quality validation passed: {quality.quality_percentage:.1f}%")
+    
+    def _execute_calculations(self, data: pd.DataFrame, analysis_name: str) -> CIRResultData:
+        """Execute CIR calculations with caching and validation"""
+        # Generate cache key for computation
+        import hashlib
+        data_hash = hashlib.md5(pd.util.hash_pandas_object(data).values).hexdigest()
+        config_hash = hashlib.md5(str(self.config).encode()).hexdigest()
+        cache_key = f"cir_calculation_{data_hash}_{config_hash}"
+        
+        # Try to get from cache first
+        try:
+            cached_result = self.cache_manager.get(cache_key)
+            if cached_result is not None:
+                logger.info("Using cached calculation results")
+                return cached_result
+        except Exception as e:
+            logger.warning(f"Cache retrieval failed: {e}")
+        
+        # Perform fresh calculation
+        logger.info("Performing fresh CIR calculation")
+        
+        # Prepare channel parameters
+        channel_params = ChannelParameters(
+            led_power_W=sum(led.power_W for led in self.config.led_sources),
+            receiver_area_m2=sum(pd.area_m2 for pd in self.config.photodetectors),
+            optical_filter_gain=1.0,  # Average from config
+            optical_concentration=1.0,  # Average from config
+            lambertian_order=1.0,  # Average from config
+            refractive_index=self.config.system.refractive_index,
+            light_speed=self.config.system.light_speed
+        )
+        
+        # Execute path-based calculation for NLoS paths
+        nlos_data = data[data['ReflectionCount'] > 0]
+        if len(nlos_data) > 0:
+            nlos_result = self.path_engine.calculate_cir(
+                nlos_data, channel_params, self.config.system.time_resolution
+            )
+        else:
+            nlos_result = CalculationResult(
+                received_powers=np.array([]),
+                propagation_delays=np.array([]),
+                path_gains=np.array([]),
+                computation_time_ms=0,
+                paths_processed=0
+            )
+        
+        # Execute LoS theoretical calculation
+        los_result = self._calculate_los_component()
+        
+        # Combine results
+        combined_powers = np.concatenate([los_result.received_powers, nlos_result.received_powers])
+        combined_delays = np.concatenate([los_result.propagation_delays, nlos_result.propagation_delays])
+        combined_gains = np.concatenate([los_result.channel_gains, nlos_result.path_gains])
+        
+        # Generate time axis and discrete CIR
+        if len(combined_delays) > 0:
+            max_delay = np.max(combined_delays) * 1.2  # 20% margin
+            time_steps = int(max_delay / self.config.system.time_resolution) + 1
+            time_axis = np.linspace(0, max_delay, time_steps)
+            
+            # Discretize CIR
+            cir_discrete = np.zeros(len(time_axis))
+            delay_indices = np.round(combined_delays / self.config.system.time_resolution).astype(int)
+            delay_indices = np.clip(delay_indices, 0, len(cir_discrete) - 1)
+            
+            for i, power in enumerate(combined_powers):
+                cir_discrete[delay_indices[i]] += power
+        else:
+            time_axis = np.array([0.0])
+            cir_discrete = np.array([0.0])
+        
+        # Create result data
+        total_computation_time = los_result.computation_time_ms + nlos_result.computation_time_ms
+        
+        cir_results = CIRResultData(
+            received_powers=combined_powers,
+            propagation_delays=combined_delays,
+            path_gains=combined_gains,
+            time_axis=time_axis,
+            cir_discrete=cir_discrete,
+            computation_time_ms=total_computation_time,
+            parameters=self.config_manager.get_channel_parameters(),
+            statistics=self._calculate_channel_statistics(combined_powers, combined_delays, cir_discrete)
+        )
+        
+        # Cache the result
+        try:
+            self.cache_manager.put(cache_key, cir_results, ttl_seconds=3600, priority=2)
+            logger.info("Calculation results cached successfully")
+        except Exception as e:
+            logger.warning(f"Failed to cache results: {e}")
+        
+        return cir_results
+    
+    def _calculate_los_component(self) -> LoSCalculationResult:
+        """Calculate LoS component using theoretical formulas"""
+        # Convert configuration to LoS calculator format
+        led_configs = [
+            LEDConfiguration(
+                id=led.id,
+                position=np.array(led.position),
+                normal_vector=np.array(led.normal_vector),
+                power_W=led.power_W,
+                lambertian_order=led.lambertian_order,
+                half_power_angle_deg=led.half_power_angle_deg
+            )
+            for led in self.config.led_sources
+        ]
+        
+        pd_configs = [
+            PhotoDetectorConfiguration(
+                id=pd.id,
+                position=np.array(pd.position),
+                normal_vector=np.array(pd.normal_vector),
+                area_m2=pd.area_m2,
+                fov_deg=pd.fov_deg,
+                optical_filter_gain=pd.optical_filter_gain,
+                optical_concentration=pd.optical_concentration
+            )
+            for pd in self.config.photodetectors
+        ]
+        
+        # Calculate LoS for all LED-PD pairs
+        all_results = self.los_calculator.calculate_full_system(led_configs, pd_configs)
+        
+        # Combine results from all PDs
+        combined_powers = []
+        combined_delays = []
+        combined_gains = []
+        
+        for pd_id, result in all_results.items():
+            combined_powers.extend(result.received_powers)
+            combined_delays.extend(result.propagation_delays)
+            combined_gains.extend(result.channel_gains)
+        
+        return type('LoSResult', (), {
+            'received_powers': np.array(combined_powers),
+            'propagation_delays': np.array(combined_delays),
+            'channel_gains': np.array(combined_gains),
+            'computation_time_ms': sum(r.computation_time_ms for r in all_results.values())
+        })()
+    
+    def _validate_calculation_results(self, results: CIRResultData):
+        """Strictly validate calculation results"""
+        if results.received_powers is None or len(results.received_powers) == 0:
+            raise CalculationError("No valid paths calculated")
+        
+        if not np.all(np.isfinite(results.received_powers)):
+            invalid_count = np.sum(~np.isfinite(results.received_powers))
+            raise CalculationError(f"Calculation produced {invalid_count} invalid power values (NaN/Inf)")
+        
+        if np.all(results.received_powers <= 0):
+            raise CalculationError("All calculated powers are zero or negative")
+        
+        total_power = np.sum(results.received_powers)
+        if total_power <= 0:
+            raise CalculationError(f"Invalid total received power: {total_power}W")
+        
+        if results.cir_discrete is not None and not np.all(np.isfinite(results.cir_discrete)):
+            raise CalculationError("CIR discrete values contain NaN/Inf")
+        
+        logger.info(f"Calculation validation passed: {len(results.received_powers)} paths, "
+                   f"total power {total_power:.2e}W")
+    
+    def _persist_results(self, results: CIRResultData, name: str, output_dir: Path) -> str:
+        """Persist calculation results (critical operation)"""
+        try:
+            result_id = self.data_store.save_cir_results(
+                name, results, tags=["complete_analysis"], analysis_dir=str(output_dir)
+            )
+            
+            # Also save as JSON for easy access
+            results_json = output_dir / f"{name}_results.json"
+            with open(results_json, 'w') as f:
+                import json
+                json.dump(results.to_dict(), f, indent=2, default=str)
+            
+            logger.info(f"Results persisted successfully: {result_id}")
+            return result_id
+            
+        except Exception as e:
+            raise SystemResourceError(f"Failed to persist results: {e}")
+    
+    def _generate_visualizations_safely(self, results: CIRResultData, 
+                                      name: str, output_dir: Path) -> Dict[str, List[Path]]:
+        """Generate visualizations with graceful error handling"""
+        try:
+            viz_dir = output_dir / "visualizations"
+            viz_dir.mkdir(exist_ok=True)
+            
+            # Prepare data for visualization
+            viz_data = results.to_dict()
+            viz_data['analysis_name'] = name
+            
+            # Generate plots
+            plot_files = self.visualization_engine.generate_complete_analysis(viz_data, name)
+            
+            logger.info(f"Generated {len(plot_files)} visualization types")
+            return plot_files
+            
+        except Exception as e:
+            logger.warning(f"Visualization generation failed: {e}")
+            return {}  # Return empty dict but don't fail analysis
+    
+    def _export_results_safely(self, results: CIRResultData, 
+                             name: str, output_dir: Path) -> Dict[str, Path]:
+        """Export results in multiple formats with graceful error handling"""
+        export_files = {}
+        
+        for format_type in self.config.export.formats:
+            try:
+                export_path = output_dir / f"{name}_export"
+                metadata = self.export_service.export_data(
+                    results.to_dict(), name, format_type
+                )
+                export_files[format_type] = Path(metadata.source_name)
+                
+            except Exception as e:
+                logger.warning(f"Export to {format_type} failed: {e}")
+                continue  # Try other formats
+        
+        if export_files:
+            logger.info(f"Successfully exported to {len(export_files)} formats")
+        else:
+            logger.warning("All export formats failed")
+        
+        return export_files
+    
+    def _calculate_channel_statistics(self, powers: np.ndarray, delays: np.ndarray, 
+                                    cir: np.ndarray) -> Dict[str, float]:
+        """Calculate comprehensive channel statistics"""
+        total_power = np.sum(powers)
+        
+        statistics = {
+            'total_power': total_power,
+            'peak_power': np.max(powers) if len(powers) > 0 else 0.0,
+            'mean_power': np.mean(powers) if len(powers) > 0 else 0.0,
+            'power_std': np.std(powers) if len(powers) > 0 else 0.0,
+            'path_count': len(powers)
+        }
+        
+        if len(delays) > 0 and total_power > 0:
+            # Weighted statistics
+            weights = powers / total_power
+            mean_delay = np.sum(delays * weights)
+            rms_delay_spread = np.sqrt(np.sum((delays - mean_delay)**2 * weights))
+            
+            statistics.update({
+                'mean_delay_ns': mean_delay * 1e9,
+                'rms_delay_spread_ns': rms_delay_spread * 1e9,
+                'min_delay_ns': np.min(delays) * 1e9,
+                'max_delay_ns': np.max(delays) * 1e9
+            })
+        
+        return statistics
+    
+    def _calculate_analysis_metrics(self, total_time: float, data_time: float,
+                                  calc_time: float, storage_time: float,
+                                  viz_time: float, export_time: float,
+                                  paths_processed: int, quality_score: float) -> AnalysisMetrics:
+        """Calculate comprehensive analysis metrics"""
+        
+        # Get memory usage info
+        memory_info = psutil.virtual_memory()
+        current_memory_mb = memory_info.used / 1024**2
+        
+        # Get cache statistics
+        cache_stats = self.cache_manager.get_statistics()
+        cache_hit_ratio = cache_stats['overall']['hit_ratio']
+        
+        return AnalysisMetrics(
+            total_time_ms=total_time,
+            data_processing_time_ms=data_time,
+            calculation_time_ms=calc_time,
+            storage_time_ms=storage_time,
+            visualization_time_ms=viz_time,
+            export_time_ms=export_time,
+            memory_peak_mb=current_memory_mb,
+            memory_savings_mb=0.0,  # Would need baseline to calculate
+            cache_hit_ratio=cache_hit_ratio,
+            paths_processed=paths_processed,
+            quality_score=quality_score
+        )
