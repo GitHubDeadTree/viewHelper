@@ -663,7 +663,8 @@ class CIRWorkflowOrchestrator:
         if has_angle_data:
             angle_plot_types = [
                 'angle_power_heatmap',
-                'angle_power_scatter'
+                'angle_power_scatter',
+                'power_delay'
             ]
             
             for plot_type in angle_plot_types:

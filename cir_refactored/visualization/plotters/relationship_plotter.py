@@ -49,22 +49,26 @@ class RelationshipPlotter(BasePlotter):
             'angle_power_polar',
             'dual_angle_analysis',
             'power_distribution_by_angle',
-            'angle_correlation_matrix'
+            'angle_correlation_matrix',
+            'power_delay'
         ]
     
     def can_handle_data(self, data: Dict[str, Any]) -> bool:
         """Check if this plotter can handle the given data"""
-        required_fields = ['EmissionAngle_rad', 'ReceptionAngle_rad']
+        # Check for angle-power relationship data
+        angle_fields = ['EmissionAngle_rad', 'ReceptionAngle_rad']
+        has_angle_data = all(field in data for field in angle_fields)
         
-        # Check for basic angle data
-        if not all(field in data for field in required_fields):
-            return False
+        # Check for power-delay relationship data
+        power_delay_fields = ['propagation_delays', 'received_powers']
+        has_power_delay_data = all(field in data for field in power_delay_fields)
         
         # Check if power data is available for relationship plots
         power_fields = ['ReceivedPower', 'received_powers', 'power']
         has_power = any(field in data for field in power_fields)
         
-        return has_power
+        # Can handle if we have angle data with power, or power-delay data
+        return (has_angle_data and has_power) or has_power_delay_data
     
     def generate_plot(self, plot_type: str, data: Dict[str, Any], 
                      config: PlotConfig, output_path: Path) -> PlotResult:
@@ -108,6 +112,8 @@ class RelationshipPlotter(BasePlotter):
                 return self._generate_power_distribution(sampled_data, config, output_path)
             elif plot_type == 'angle_correlation_matrix':
                 return self._generate_correlation_matrix(sampled_data, config, output_path)
+            elif plot_type == 'power_delay':
+                return self._generate_power_delay_plot(sampled_data, config, output_path)
             else:
                 return PlotResult(
                     success=False,
@@ -834,4 +840,191 @@ Emission-Reception: {np.corrcoef(emission_angles, reception_angles)[0,1]:.3f}'''
             success=True,
             output_paths=saved_paths,
             data_points=len(powers)
-        )
+        )    
+    def _generate_power_delay_plot(self, data: Dict[str, Any], config: PlotConfig,
+                                 output_path: Path) -> PlotResult:
+        """Generate professional power vs delay scatter plot with reflection-based coloring"""
+        try:
+            # Extract power, delay, and reflection count data
+            received_powers = np.asarray(data['received_powers'])
+            propagation_delays = np.asarray(data['propagation_delays'])
+            reflection_counts = np.asarray(data.get('ReflectionCount', np.zeros_like(received_powers)))
+            
+            if not self.rendering_engine:
+                from ..engines.matplotlib_engine import MatplotlibEngine
+                engine = MatplotlibEngine()
+            else:
+                engine = self.rendering_engine
+            
+            # Set professional style
+            plt.style.use('seaborn-v0_8-whitegrid')
+            
+            # Create figure with custom layout
+            fig = plt.figure(figsize=(12, 8), dpi=config.dpi, facecolor='white')
+            
+            # Main plot (left 70%)
+            ax_main = plt.subplot2grid((4, 4), (0, 0), colspan=3, rowspan=3)
+            
+            # Statistics panel (right 30%)  
+            ax_stats = plt.subplot2grid((4, 4), (0, 3), rowspan=2)
+            ax_legend = plt.subplot2grid((4, 4), (2, 3), rowspan=1)
+            
+            # Convert delays to nanoseconds
+            delays_ns = propagation_delays * 1e9
+            
+            # Generate gradient color scheme based on reflection count
+            max_reflections = int(np.max(reflection_counts)) if len(reflection_counts) > 0 else 5
+            
+            # Use a professional colormap for gradient colors
+            import matplotlib.cm as cm
+            colormap = cm.get_cmap('plasma')  # Professional gradient: purple->pink->orange->yellow
+            
+            # Generate colors for each reflection count
+            reflection_colors = {}
+            for refl in range(max_reflections + 1):
+                # Normalize to [0,1] range for colormap
+                normalized_refl = refl / max(max_reflections, 1)
+                reflection_colors[refl] = colormap(normalized_refl)
+            
+            # Group data by reflection count
+            unique_reflections = np.unique(reflection_counts)
+            scatter_handles = []
+            
+            for refl_count in sorted(unique_reflections):
+                mask = reflection_counts == refl_count
+                if np.sum(mask) == 0:
+                    continue
+                    
+                color = reflection_colors.get(refl_count, (0.5, 0.5, 0.5, 1.0))  # Gray for undefined reflections
+                
+                # Consistent sizes for all reflection counts
+                size = 12
+                alpha = 0.7
+                
+                label = f'{int(refl_count)} Reflection{"s" if refl_count > 1 else ""}'
+                if refl_count >= 5:
+                    label = '5+ Reflections'
+                
+                scatter = ax_main.scatter(
+                    delays_ns[mask], received_powers[mask],
+                    color=color, s=size, alpha=alpha, edgecolors='white', linewidth=0.3,
+                    label=label, zorder=10-refl_count  # LoS on top
+                )
+                scatter_handles.append(scatter)
+            
+            # Professional styling for main plot
+            ax_main.set_xlabel('Propagation Delay (ns)', fontsize=12, fontweight='bold')
+            ax_main.set_ylabel('Received Power (W)', fontsize=12, fontweight='bold')  
+            ax_main.set_title('VLC Channel: Power vs Delay Analysis\n(Colored by Reflection Count)', 
+                            fontsize=14, fontweight='bold', pad=20)
+            ax_main.set_yscale('log')
+            
+            # Enhanced grid
+            ax_main.grid(True, alpha=0.3, linestyle='-', linewidth=0.5)
+            ax_main.set_facecolor('#FAFAFA')
+            
+            # Professional legend in dedicated panel
+            ax_legend.axis('off')
+            legend_elements = []
+            
+            for refl_count in sorted(unique_reflections):
+                if refl_count >= 5 and any(rc >= 5 for rc in unique_reflections if rc != refl_count):
+                    continue  # Skip individual 5+ entries, use combined
+                    
+                color = reflection_colors.get(refl_count, (0.5, 0.5, 0.5, 1.0))
+                size = 6  # Consistent size for legend
+                
+                label = f'{int(refl_count)} Reflection{"s" if refl_count > 1 else ""}'
+                if refl_count >= 5:
+                    label = '5+ Reflections'
+                
+                legend_elements.append(plt.scatter([], [], color=color, s=size*10, alpha=0.8, 
+                                                 edgecolors='white', linewidth=0.5, label=label))
+            
+            ax_legend.legend(handles=legend_elements, loc='center', frameon=True, 
+                           fancybox=True, shadow=True, fontsize=9, title='Path Types',
+                           title_fontsize=10)
+            
+            # Enhanced statistics panel
+            ax_stats.axis('off')
+            
+            # Calculate NEE-0/NLoS statistics
+            nee0_mask = reflection_counts == 0
+            nlos_mask = reflection_counts > 0
+            
+            nee0_power = np.sum(received_powers[nee0_mask]) if np.any(nee0_mask) else 0
+            nlos_power = np.sum(received_powers[nlos_mask]) if np.any(nlos_mask) else 0
+            total_power = nee0_power + nlos_power
+            
+            nee0_percentage = (nee0_power / total_power * 100) if total_power > 0 else 0
+            nlos_percentage = (nlos_power / total_power * 100) if total_power > 0 else 0
+            
+            max_reflections = int(np.max(reflection_counts)) if len(reflection_counts) > 0 else 0
+            
+            # Create professional statistics text
+            stats_text = f'''CHANNEL ANALYSIS
+            
+Total Paths: {len(received_powers):,}
+            
+POWER DISTRIBUTION:
+NEE-0 Contribution: {nee0_percentage:.1f}%
+NLoS Contribution: {nlos_percentage:.1f}%
+
+PATH CHARACTERISTICS:
+Max Reflections: {max_reflections}
+NEE-0 Paths: {np.sum(nee0_mask):,}
+NLoS Paths: {np.sum(nlos_mask):,}
+
+DELAY SPREAD:
+Min Delay: {np.min(delays_ns):.2f} ns
+Max Delay: {np.max(delays_ns):.2f} ns
+RMS Spread: {np.std(delays_ns):.2f} ns
+
+POWER RANGE:
+Min: {np.min(received_powers):.2e} W
+Max: {np.max(received_powers):.2e} W
+Dynamic Range: {np.max(received_powers)/np.min(received_powers):.1e}'''
+            
+            ax_stats.text(0.05, 0.95, stats_text, transform=ax_stats.transAxes,
+                         fontsize=9, verticalalignment='top', fontfamily='monospace',
+                         bbox=dict(boxstyle="round,pad=0.8", facecolor='lightblue', 
+                                 alpha=0.1, edgecolor='navy', linewidth=1))
+            
+            # Add a subtle background pattern for NEE-0 vs NLoS regions
+            if np.any(nee0_mask) and np.any(nlos_mask):
+                nee0_delay_max = np.max(delays_ns[nee0_mask]) if np.any(nee0_mask) else 0
+                ax_main.axvspan(0, nee0_delay_max * 1.1, alpha=0.05, color='red', 
+                               label='_nolegend_', zorder=0)
+            
+            # Add reflection count colorbar below the main plot
+            ax_colorbar = plt.subplot2grid((4, 4), (3, 0), colspan=3)
+            
+            # Create reflection count colorbar
+            refl_norm = plt.Normalize(vmin=0, vmax=max_reflections)
+            refl_sm = plt.cm.ScalarMappable(cmap=colormap, norm=refl_norm)
+            refl_sm.set_array([])
+            
+            cbar = plt.colorbar(refl_sm, cax=ax_colorbar, orientation='horizontal')
+            cbar.set_label('Reflection Count', fontsize=10, fontweight='bold')
+            cbar.set_ticks(range(0, max_reflections + 1))
+            cbar.set_ticklabels([str(i) for i in range(0, max_reflections + 1)])
+            
+            plt.tight_layout(rect=[0, 0, 1, 0.96])
+            
+            # Save plot
+            saved_paths = engine.save_figure(fig, output_path, config.save_formats)
+            engine.cleanup(fig)
+            
+            return PlotResult(
+                success=True,
+                output_paths=saved_paths,
+                data_points=len(received_powers)
+            )
+            
+        except Exception as e:
+            logger.error(f"Failed to generate enhanced power-delay plot: {e}")
+            return PlotResult(
+                success=False,
+                output_paths=[],
+                error_message=str(e)
+            )
