@@ -109,7 +109,9 @@ class CSVExporter:
                 # Create separate files for different data types
                 if cir_data:
                     cir_df = pd.DataFrame(cir_data)
-                    cir_path = file_path.with_suffix('').with_suffix('_cir.csv')
+                    # Construct CIR file path properly
+                    base_name = file_path.stem
+                    cir_path = file_path.parent / f"{base_name}_cir.csv"
                     cir_df.to_csv(cir_path, index=False, float_format=f'%.{config.decimal_precision}f')
                 
                 # Use path data for main export (more relevant for analysis)

@@ -192,15 +192,16 @@ class CIRPlotGenerator(PlotGenerator):
         """
         saved_paths = []
         
-        # Convert time to nanoseconds for better readability
+        # Convert to numpy arrays for consistent processing
         time_ns = np.asarray(time_axis) * 1e9
+        cir_array = np.asarray(cir_data)
         
         if linear_and_log:
             # Create subplot with linear and log scales
             fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 6))
             
             # Linear scale plot
-            ax1.plot(time_ns, cir_data, color=self.theme.line_colors[0], 
+            ax1.plot(time_ns, cir_array, color=self.theme.line_colors[0], 
                     linewidth=self.theme.line_width, alpha=0.8)
             ax1.set_xlabel('Time Delay (ns)')
             ax1.set_ylabel('Received Power (W)')
@@ -212,9 +213,9 @@ class CIRPlotGenerator(PlotGenerator):
                     verticalalignment='top')
             
             # Log scale plot
-            nonzero_mask = cir_data > 0
+            nonzero_mask = cir_array > 0
             if np.any(nonzero_mask):
-                ax2.semilogy(time_ns[nonzero_mask], cir_data[nonzero_mask],
+                ax2.semilogy(time_ns[nonzero_mask], cir_array[nonzero_mask],
                             color=self.theme.line_colors[1], marker='.',
                             linewidth=self.theme.line_width, 
                             markersize=self.theme.marker_size, alpha=0.8)
@@ -237,7 +238,7 @@ class CIRPlotGenerator(PlotGenerator):
                 ylabel="Received Power (W)"
             )
             fig, ax = self.create_figure(config)
-            ax.plot(time_ns, cir_data, color=self.theme.line_colors[0],
+            ax.plot(time_ns, cir_array, color=self.theme.line_colors[0],
                    linewidth=self.theme.line_width, alpha=0.8)
         
         saved_paths.extend(self.save_plot(fig, output_path, ['png', 'pdf']))
