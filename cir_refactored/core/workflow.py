@@ -31,6 +31,7 @@ from ..persistence.data_store import DataStore, CIRResultData, StorageConfig
 from ..persistence.cache_manager import CacheManager
 from ..persistence.export_service import ExportService
 from ..visualization.plot_generator import IndependentVisualizationEngine
+from ..visualization import create_visualization_suite, PlotConfig, PlotRequest
 from ..config.config_manager import ConfigManager, CIRConfiguration
 
 logger = logging.getLogger(__name__)
@@ -256,7 +257,7 @@ class CIRWorkflowOrchestrator:
             viz_start = time.time()
             
             visualization_files = self._generate_visualizations_safely(
-                cir_results, analysis_name, analysis_dir
+                cir_results, analysis_name, analysis_dir, data
             )
             
             viz_time = (time.time() - viz_start) * 1000
@@ -574,8 +575,10 @@ class CIRWorkflowOrchestrator:
             raise SystemResourceError(f"Failed to persist results: {e}")
     
     def _generate_visualizations_safely(self, results: CIRResultData, 
-                                      name: str, output_dir: Path) -> Dict[str, List[Path]]:
+                                      name: str, output_dir: Path, original_data: pd.DataFrame = None) -> Dict[str, List[Path]]:
         """Generate visualizations with graceful error handling"""
+        plot_files = {}
+        
         try:
             viz_dir = output_dir / "visualizations"
             viz_dir.mkdir(exist_ok=True)
@@ -584,15 +587,149 @@ class CIRWorkflowOrchestrator:
             viz_data = results.to_dict()
             viz_data['analysis_name'] = name
             
-            # Generate plots
-            plot_files = self.visualization_engine.generate_complete_analysis(viz_data, name)
+            # Try new visualization system first
+            try:
+                new_plot_files = self._generate_new_visualizations(results, name, viz_dir, original_data)
+                plot_files.update(new_plot_files)
+                logger.info(f"Generated {len(new_plot_files)} new visualization types")
+            except Exception as e:
+                logger.warning(f"New visualization system failed: {e}")
             
-            logger.info(f"Generated {len(plot_files)} visualization types")
+            # Fallback to legacy visualization system
+            try:
+                legacy_plot_files = self.visualization_engine.generate_complete_analysis(viz_data, name)
+                plot_files.update(legacy_plot_files)
+                logger.info(f"Generated {len(legacy_plot_files)} legacy visualization types")
+            except Exception as e:
+                logger.warning(f"Legacy visualization generation failed: {e}")
+            
             return plot_files
             
         except Exception as e:
             logger.warning(f"Visualization generation failed: {e}")
             return {}  # Return empty dict but don't fail analysis
+    
+    def _generate_new_visualizations(self, results: CIRResultData, 
+                                   name: str, viz_dir: Path, original_data: pd.DataFrame = None) -> Dict[str, List[Path]]:
+        """Generate visualizations using new modular system"""
+        plot_files = {}
+        
+        # Create visualization factory
+        factory = create_visualization_suite(theme_name='professional')
+        
+        # Prepare data for different plot types separately to avoid length mismatch
+        
+        # Prepare angle-power relationship data (path-level data)
+        angle_data = {}
+        if original_data is not None and len(results.received_powers) > 0:
+            # Use all paths (both LoS and NLoS) to match calculated results 
+            # The calculation includes LoS paths calculated theoretically + NLoS paths from path tracing
+            filtered_data = original_data
+            
+            # Ensure we have the right number of paths
+            n_results = len(results.received_powers)
+            
+            if len(filtered_data) >= n_results:
+                # Take the first n_results paths to match calculation results
+                filtered_data = filtered_data.iloc[:n_results]
+                
+                # Extract angle and path information
+                if 'EmissionAngle_rad' in filtered_data.columns:
+                    angle_data['EmissionAngle_rad'] = filtered_data['EmissionAngle_rad'].values
+                if 'ReceptionAngle_rad' in filtered_data.columns:
+                    angle_data['ReceptionAngle_rad'] = filtered_data['ReceptionAngle_rad'].values
+                if 'PathLength_m' in filtered_data.columns:
+                    angle_data['PathLength_m'] = filtered_data['PathLength_m'].values
+                if 'ReflectionCount' in filtered_data.columns:
+                    angle_data['ReflectionCount'] = filtered_data['ReflectionCount'].values
+                
+                # Add power and delay data (path-level, calculated results)
+                angle_data['ReceivedPower'] = results.received_powers
+                angle_data['received_powers'] = results.received_powers
+                angle_data['propagation_delays'] = results.propagation_delays
+        
+        # Prepare CIR data (time-axis level data)
+        cir_data = {
+            'time_axis': results.time_axis,
+            'cir_discrete': results.cir_discrete
+        }
+        
+        # Check if we have angle-power data
+        has_angle_data = all(field in angle_data for field in ['EmissionAngle_rad', 'ReceptionAngle_rad', 'ReceivedPower'])
+        
+        # Debug info removed - visualization working correctly
+        
+        # Generate angle-power relationship plots if data is available
+        if has_angle_data:
+            angle_plot_types = [
+                'angle_power_heatmap',
+                'angle_power_scatter'
+            ]
+            
+            for plot_type in angle_plot_types:
+                try:
+                    config = PlotConfig(
+                        title=f"{name} - {plot_type.replace('_', ' ').title()}",
+                        width_inches=12,
+                        height_inches=8,
+                        save_formats=['png']
+                    )
+                    
+                    request = PlotRequest(
+                        plot_type=plot_type,
+                        data=angle_data,
+                        config=config,
+                        output_path=viz_dir / f"{name}_{plot_type}"
+                    )
+                    
+                    result = factory.create_plot(request)
+                    
+                    if result.success:
+                        plot_files[plot_type] = result.output_paths
+                        logger.info(f"Generated {plot_type}: {result.primary_output}")
+                    else:
+                        logger.warning(f"Failed to generate {plot_type}: {result.error_message}")
+                        
+                except Exception as e:
+                    logger.warning(f"Error generating {plot_type}: {e}")
+        
+        # Generate CIR plots if data is available
+        has_cir_data = all(field in cir_data for field in ['time_axis', 'cir_discrete'])
+        
+        if has_cir_data:
+            cir_plot_types = [
+                'impulse_response_combined',
+                'frequency_response'
+            ]
+            
+            for plot_type in cir_plot_types:
+                try:
+                    config = PlotConfig(
+                        title=f"{name} - {plot_type.replace('_', ' ').title()}",
+                        width_inches=12,
+                        height_inches=6,
+                        save_formats=['png']
+                    )
+                    
+                    request = PlotRequest(
+                        plot_type=plot_type,
+                        data=cir_data,
+                        config=config,
+                        output_path=viz_dir / f"{name}_{plot_type}"
+                    )
+                    
+                    result = factory.create_plot(request)
+                    
+                    if result.success:
+                        plot_files[plot_type] = result.output_paths
+                        logger.info(f"Generated {plot_type}: {result.primary_output}")
+                    else:
+                        logger.warning(f"Failed to generate {plot_type}: {result.error_message}")
+                        
+                except Exception as e:
+                    logger.warning(f"Error generating {plot_type}: {e}")
+        
+        return plot_files
     
     def _export_results_safely(self, results: CIRResultData, 
                              name: str, output_dir: Path) -> Dict[str, Path]:
