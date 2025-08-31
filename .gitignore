@@ -1,5 +1,91 @@
+# CIR Calculator Generated Files and Outputs
+# ==========================================
+
+# Results and Output Directories
+CIRResult/
+results_*/
+output/
+exports/
+
+# Data Files
 *.csv
+data*.csv
+test_data.csv
+CIRData_*.csv
+
+# Configuration Files (auto-generated)
+cir_config.json
+light_source_config*.json
+pd_config.json
+
+# Log Files and Debugging
+*.log
+logs/
+debug/
+*.debug
+
+# Visualization and Plot Files  
 *.png
-*.md
-*.txt
+*.pdf
+*.svg
+*.eps
+visualizations/
+plots/
+
+# Cache and Temporary Files
+cache/
+storage/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.so
+*.egg-info/
+dist/
+build/
+.cache/
+
+# Export Files
 *.json
+*.hdf5
+*.h5
+*.xlsx
+*.xls
+*.zip
+*.tar.gz
+
+# System and IDE Files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Python Virtual Environment
+venv/
+env/
+.env
+.venv
+
+# Jupyter Notebooks (checkpoints)
+.ipynb_checkpoints/
+
+# Documentation (auto-generated)
+# Keep important project documentation, ignore temporary docs
+*_temp.md
+*_debug.md
+*_log.md
+
+# Backup Files
+*.bak
+*.backup
+*.old
+
+# Specific Application Files
+# Analysis specific temporary files
+analysis_*/
+temp_*/
+tmp_*
