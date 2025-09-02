@@ -958,9 +958,17 @@ Emission-Reception: {np.corrcoef(emission_angles, reception_angles)[0,1]:.3f}'''
             # Enhanced statistics panel
             ax_stats.axis('off')
             
-            # Calculate LoS/NEE statistics (corrected labeling)
-            los_mask = reflection_counts == 0  # 0 reflections = LoS paths
-            nee_mask = reflection_counts > 0   # >0 reflections = NEE paths
+            # Calculate LoS/NEE statistics (prefer IsNEEPath==1 when available)
+            if 'IsNEEPath' in data:
+                try:
+                    nee_mask = (data['IsNEEPath'] == 1)
+                    los_mask = ~nee_mask
+                except Exception:
+                    los_mask = reflection_counts == 0
+                    nee_mask = reflection_counts > 0
+            else:
+                los_mask = reflection_counts == 0
+                nee_mask = reflection_counts > 0
             
             los_power = np.sum(received_powers[los_mask]) if np.any(los_mask) else 0
             nee_power = np.sum(received_powers[nee_mask]) if np.any(nee_mask) else 0

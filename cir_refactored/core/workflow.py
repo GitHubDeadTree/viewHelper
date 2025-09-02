@@ -395,8 +395,8 @@ class CIRWorkflowOrchestrator:
             light_speed=self.config.system.light_speed
         )
         
-        # Execute path-based calculation for NLoS paths
-        nlos_data = data[data['ReflectionCount'] > 0]
+        # Execute path-based calculation for NEE paths (prefer IsNEEPath when available)
+        nlos_data = data[data['IsNEEPath'] == 1] if ('IsNEEPath' in data.columns) else data[data['ReflectionCount'] > 0]
         if len(nlos_data) > 0:
             # Calculate powers and delays separately
             nlos_powers = self.path_engine.calculate_powers(nlos_data, channel_params)

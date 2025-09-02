@@ -391,9 +391,12 @@ class ComparisonPlotGenerator(PlotGenerator):
         """Generate path type comparison plots"""
         fig, ((ax1, ax2), (ax3, ax4)) = plt.subplots(2, 2, figsize=(14, 10))
         
-        # Separate LoS and NLoS paths
-        los_paths = path_data[path_data['ReflectionCount'] == 0]
-        nlos_paths = path_data[path_data['ReflectionCount'] > 0]
+        # Separate LoS and NEE paths: prefer IsNEEPath==1 if the tag exists
+        is_nee_available = ('IsNEEPath' in path_data.columns)
+        los_paths = path_data[path_data['ReflectionCount'] == 0] if 'ReflectionCount' in path_data.columns else path_data.iloc[0:0]
+        nlos_paths = path_data[path_data['IsNEEPath'] == 1] if is_nee_available else (
+            path_data[path_data['ReflectionCount'] > 0] if 'ReflectionCount' in path_data.columns else path_data.iloc[0:0]
+        )
         
         # Path length comparison
         if len(los_paths) > 0:
