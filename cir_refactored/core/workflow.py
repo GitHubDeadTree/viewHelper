@@ -33,6 +33,7 @@ from ..persistence.export_service import ExportService
 from ..visualization.plot_generator import IndependentVisualizationEngine
 from ..visualization import create_visualization_suite, PlotConfig, PlotRequest
 from ..config.config_manager import ConfigManager, CIRConfiguration
+from ..analysis import create_vlc_statistics_analyzer
 
 logger = logging.getLogger(__name__)
 
@@ -476,6 +477,23 @@ class CIRWorkflowOrchestrator:
             statistics=self._calculate_channel_statistics(combined_powers, combined_delays, cir_discrete)
         )
         
+        # Phase 3.5: Generate VLC channel statistics 
+        logger.info("Phase 3.5: Generating VLC channel statistics")
+        try:
+            vlc_stats = self._generate_vlc_statistics(
+                los_result=los_result,
+                nlos_result=nlos_result,
+                combined_powers=combined_powers,
+                combined_delays=combined_delays,
+                original_data=data
+            )
+            # Attach VLC statistics to results for later persistence
+            cir_results.vlc_statistics = vlc_stats
+            logger.info("VLC channel statistics generated successfully")
+        except Exception as e:
+            logger.warning(f"Failed to generate VLC statistics: {e}")
+            cir_results.vlc_statistics = None
+        
         # Cache the result
         try:
             self.cache_manager.put(cache_key, cir_results, ttl_seconds=3600, priority=2)
@@ -568,6 +586,13 @@ class CIRWorkflowOrchestrator:
                 import json
                 json.dump(results.to_dict(), f, indent=2, default=str)
             
+            # Save VLC statistics if available
+            if hasattr(results, 'vlc_statistics') and results.vlc_statistics is not None:
+                vlc_stats_json = output_dir / f"{name}_vlc_statistics.json"
+                with open(vlc_stats_json, 'w') as f:
+                    json.dump(results.vlc_statistics.to_dict(), f, indent=2, default=str)
+                logger.info(f"VLC statistics saved: {vlc_stats_json}")
+            
             logger.info(f"Results persisted successfully: {result_id}")
             return result_id
             
@@ -626,13 +651,13 @@ class CIRWorkflowOrchestrator:
             # The calculation includes LoS paths calculated theoretically + NLoS paths from path tracing
             filtered_data = original_data
             
-            # Ensure we have the right number of paths
+            # Align number of rows between original path data and results arrays
             n_results = len(results.received_powers)
-            
-            if len(filtered_data) >= n_results:
-                # Take the first n_results paths to match calculation results
-                filtered_data = filtered_data.iloc[:n_results]
-                
+            k = min(len(filtered_data), n_results)
+            if k > 0:
+                # Take the first k rows to ensure aligned lengths
+                filtered_data = filtered_data.iloc[:k]
+
                 # Extract angle and path information
                 if 'EmissionAngle_rad' in filtered_data.columns:
                     angle_data['EmissionAngle_rad'] = filtered_data['EmissionAngle_rad'].values
@@ -642,11 +667,11 @@ class CIRWorkflowOrchestrator:
                     angle_data['PathLength_m'] = filtered_data['PathLength_m'].values
                 if 'ReflectionCount' in filtered_data.columns:
                     angle_data['ReflectionCount'] = filtered_data['ReflectionCount'].values
-                
-                # Add power and delay data (path-level, calculated results)
-                angle_data['ReceivedPower'] = results.received_powers
-                angle_data['received_powers'] = results.received_powers
-                angle_data['propagation_delays'] = results.propagation_delays
+
+                # Add power and delay data (path-level, calculated results) with aligned length
+                angle_data['ReceivedPower'] = results.received_powers[:k]
+                angle_data['received_powers'] = results.received_powers[:k]
+                angle_data['propagation_delays'] = results.propagation_delays[:k]
         
         # Prepare CIR data (time-axis level data)
         cir_data = {
@@ -656,6 +681,8 @@ class CIRWorkflowOrchestrator:
         
         # Check if we have angle-power data
         has_angle_data = all(field in angle_data for field in ['EmissionAngle_rad', 'ReceptionAngle_rad', 'ReceivedPower'])
+        # Check if we have power-delay data (independent of angle data)
+        has_power_delay_data = all(field in angle_data for field in ['propagation_delays', 'received_powers'])
         
         # Debug info removed - visualization working correctly
         
@@ -663,8 +690,7 @@ class CIRWorkflowOrchestrator:
         if has_angle_data:
             angle_plot_types = [
                 'angle_power_heatmap',
-                'angle_power_scatter',
-                'power_delay'
+                'angle_power_scatter'
             ]
             
             for plot_type in angle_plot_types:
@@ -693,6 +719,32 @@ class CIRWorkflowOrchestrator:
                         
                 except Exception as e:
                     logger.warning(f"Error generating {plot_type}: {e}")
+
+        # Generate power-delay plot independently when available
+        if has_power_delay_data:
+            try:
+                config = PlotConfig(
+                    title=f"{name} - Power Delay",
+                    width_inches=12,
+                    height_inches=8,
+                    save_formats=['png']
+                )
+
+                request = PlotRequest(
+                    plot_type='power_delay',
+                    data=angle_data,
+                    config=config,
+                    output_path=viz_dir / f"{name}_power_delay"
+                )
+
+                result = factory.create_plot(request)
+                if result.success:
+                    plot_files['power_delay'] = result.output_paths
+                    logger.info(f"Generated power_delay: {result.primary_output}")
+                else:
+                    logger.warning(f"Failed to generate power_delay: {result.error_message}")
+            except Exception as e:
+                logger.warning(f"Error generating power_delay: {e}")
         
         # Generate CIR plots if data is available
         has_cir_data = all(field in cir_data for field in ['time_axis', 'cir_discrete'])
@@ -826,3 +878,30 @@ class CIRWorkflowOrchestrator:
             paths_processed=paths_processed,
             quality_score=quality_score
         )
+    
+    def _generate_vlc_statistics(self, los_result: Any, nlos_result: Any,
+                               combined_powers: np.ndarray, combined_delays: np.ndarray,
+                               original_data: pd.DataFrame) -> Any:
+        """Generate comprehensive VLC channel statistics"""
+        try:
+            # Create VLC statistics analyzer
+            analyzer = create_vlc_statistics_analyzer()
+            
+            # Generate comprehensive statistics
+            vlc_stats = analyzer.analyze_channel_statistics(
+                los_result=los_result,
+                nlos_result=nlos_result,
+                combined_powers=combined_powers,
+                combined_delays=combined_delays,
+                original_data=original_data
+            )
+            
+            # Log statistics summary for user feedback
+            summary = analyzer.format_statistics_summary(vlc_stats)
+            logger.info(f"VLC Channel Statistics:\n{summary}")
+            
+            return vlc_stats
+            
+        except Exception as e:
+            logger.error(f"Failed to generate VLC statistics: {e}")
+            raise

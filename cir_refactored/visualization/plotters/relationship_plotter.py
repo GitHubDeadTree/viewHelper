@@ -901,9 +901,14 @@ Emission-Reception: {np.corrcoef(emission_angles, reception_angles)[0,1]:.3f}'''
                 size = 12
                 alpha = 0.7
                 
-                label = f'{int(refl_count)} Reflection{"s" if refl_count > 1 else ""}'
-                if refl_count >= 5:
-                    label = '5+ Reflections'
+                if refl_count == 0:
+                    label = 'LoS Path'  # 0 reflections = LoS theoretical calculation
+                elif refl_count == 1:
+                    label = '1 NEE Path'  # 1 reflection = NEE path
+                elif refl_count >= 5:
+                    label = '5+ NEE Paths'  # 5+ reflections = multiple NEE paths
+                else:
+                    label = f'{int(refl_count)} NEE Paths'  # Multiple NEE paths
                 
                 scatter = ax_main.scatter(
                     delays_ns[mask], received_powers[mask],
@@ -934,9 +939,14 @@ Emission-Reception: {np.corrcoef(emission_angles, reception_angles)[0,1]:.3f}'''
                 color = reflection_colors.get(refl_count, (0.5, 0.5, 0.5, 1.0))
                 size = 6  # Consistent size for legend
                 
-                label = f'{int(refl_count)} Reflection{"s" if refl_count > 1 else ""}'
-                if refl_count >= 5:
-                    label = '5+ Reflections'
+                if refl_count == 0:
+                    label = 'LoS Path'  # 0 reflections = LoS theoretical calculation
+                elif refl_count == 1:
+                    label = '1 NEE Path'  # 1 reflection = NEE path
+                elif refl_count >= 5:
+                    label = '5+ NEE Paths'  # 5+ reflections = multiple NEE paths
+                else:
+                    label = f'{int(refl_count)} NEE Paths'  # Multiple NEE paths
                 
                 legend_elements.append(plt.scatter([], [], color=color, s=size*10, alpha=0.8, 
                                                  edgecolors='white', linewidth=0.5, label=label))
@@ -948,16 +958,16 @@ Emission-Reception: {np.corrcoef(emission_angles, reception_angles)[0,1]:.3f}'''
             # Enhanced statistics panel
             ax_stats.axis('off')
             
-            # Calculate NEE-0/NLoS statistics
-            nee0_mask = reflection_counts == 0
-            nlos_mask = reflection_counts > 0
+            # Calculate LoS/NEE statistics (corrected labeling)
+            los_mask = reflection_counts == 0  # 0 reflections = LoS paths
+            nee_mask = reflection_counts > 0   # >0 reflections = NEE paths
             
-            nee0_power = np.sum(received_powers[nee0_mask]) if np.any(nee0_mask) else 0
-            nlos_power = np.sum(received_powers[nlos_mask]) if np.any(nlos_mask) else 0
-            total_power = nee0_power + nlos_power
+            los_power = np.sum(received_powers[los_mask]) if np.any(los_mask) else 0
+            nee_power = np.sum(received_powers[nee_mask]) if np.any(nee_mask) else 0
+            total_power = los_power + nee_power
             
-            nee0_percentage = (nee0_power / total_power * 100) if total_power > 0 else 0
-            nlos_percentage = (nlos_power / total_power * 100) if total_power > 0 else 0
+            los_percentage = (los_power / total_power * 100) if total_power > 0 else 0
+            nee_percentage = (nee_power / total_power * 100) if total_power > 0 else 0
             
             max_reflections = int(np.max(reflection_counts)) if len(reflection_counts) > 0 else 0
             
@@ -967,13 +977,13 @@ Emission-Reception: {np.corrcoef(emission_angles, reception_angles)[0,1]:.3f}'''
 Total Paths: {len(received_powers):,}
             
 POWER DISTRIBUTION:
-NEE-0 Contribution: {nee0_percentage:.1f}%
-NLoS Contribution: {nlos_percentage:.1f}%
+LoS Contribution: {los_percentage:.1f}%
+NEE Contribution: {nee_percentage:.1f}%
 
 PATH CHARACTERISTICS:
 Max Reflections: {max_reflections}
-NEE-0 Paths: {np.sum(nee0_mask):,}
-NLoS Paths: {np.sum(nlos_mask):,}
+LoS Paths: {np.sum(los_mask):,}
+NEE Paths: {np.sum(nee_mask):,}
 
 DELAY SPREAD:
 Min Delay: {np.min(delays_ns):.2f} ns
@@ -990,10 +1000,10 @@ Dynamic Range: {np.max(received_powers)/np.min(received_powers):.1e}'''
                          bbox=dict(boxstyle="round,pad=0.8", facecolor='lightblue', 
                                  alpha=0.1, edgecolor='navy', linewidth=1))
             
-            # Add a subtle background pattern for NEE-0 vs NLoS regions
-            if np.any(nee0_mask) and np.any(nlos_mask):
-                nee0_delay_max = np.max(delays_ns[nee0_mask]) if np.any(nee0_mask) else 0
-                ax_main.axvspan(0, nee0_delay_max * 1.1, alpha=0.05, color='red', 
+            # Add a subtle background pattern for LoS vs NEE regions
+            if np.any(los_mask) and np.any(nee_mask):
+                los_delay_max = np.max(delays_ns[los_mask]) if np.any(los_mask) else 0
+                ax_main.axvspan(0, los_delay_max * 1.1, alpha=0.05, color='red', 
                                label='_nolegend_', zorder=0)
             
             # Add reflection count colorbar below the main plot
