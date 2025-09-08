@@ -75,14 +75,20 @@ class DataProcessor:
         self.chunk_size = chunk_size
         self.max_workers = max_workers or min(mp.cpu_count(), 8)
         
-        # Validation criteria
+        # Enhanced validation criteria with new normalization fields
         self.validation_rules = {
             'PathLength_m': lambda x: np.isfinite(x) & (x > 0),
             'EmissionAngle_rad': lambda x: np.isfinite(x) & (x >= 0) & (x <= np.pi/2),
             'ReceptionAngle_rad': lambda x: np.isfinite(x) & (x >= 0) & (x <= np.pi/2),
             'ReflectanceProduct': lambda x: np.isfinite(x) & (x > 0) & (x <= 1),
             'ReflectionCount': lambda x: np.isfinite(x) & (x >= 0) & (x == x.astype(int)),
-            'OriginalEmittedPower_W': lambda x: np.isfinite(x) & (x > 0)
+            'OriginalEmittedPower_W': lambda x: np.isfinite(x) & (x > 0),  # Deprecated but kept for compatibility
+            # NEW: Unbiased normalization fields
+            'PrimaryRayPdfW': lambda x: np.isfinite(x) & (x > 0),        # Direction PDF must be positive
+            'Radiance_R': lambda x: np.isfinite(x) & (x >= 0),           # RGB radiance components
+            'Radiance_G': lambda x: np.isfinite(x) & (x >= 0),
+            'Radiance_B': lambda x: np.isfinite(x) & (x >= 0),
+            'Radiance_A': lambda x: np.isfinite(x) & (x >= 0),           # Alpha channel (optional)
         }
         
         # Performance tracking
@@ -99,7 +105,7 @@ class DataProcessor:
             pd.DataFrame: Chunks of the CSV data
         """
         try:
-            # Read in chunks to manage memory
+            # Read in chunks to manage memory with enhanced field support
             chunk_reader = pd.read_csv(
                 file_path, 
                 comment='#',
@@ -110,7 +116,13 @@ class DataProcessor:
                     'ReceptionAngle_rad': np.float64,
                     'ReflectanceProduct': np.float64,
                     'ReflectionCount': np.int32,
-                    'OriginalEmittedPower_W': np.float64
+                    'OriginalEmittedPower_W': np.float64,      # Deprecated but kept
+                    # NEW: Unbiased normalization fields
+                    'PrimaryRayPdfW': np.float64,              # Direction PDF
+                    'Radiance_R': np.float64,                  # RGB radiance components
+                    'Radiance_G': np.float64,
+                    'Radiance_B': np.float64,
+                    'Radiance_A': np.float64                   # Alpha channel
                 }
             )
             
@@ -161,6 +173,169 @@ class DataProcessor:
             logger.warning(f"Error extracting metadata: {e}")
         
         return metadata
+    
+    def extract_static_parameters_enhanced(self, file_path: Union[str, Path]) -> Dict[str, float]:
+        """
+        Extract static parameters with enhanced parsing for unbiased normalization
+        
+        Supports both comma-separated and space-separated parameter formats:
+        # param_name,value  (legacy format)  
+        # param_name    value  (new format)
+        
+        Args:
+            file_path: Path to the CSV file
+            
+        Returns:
+            Dict of static parameters with validation and defaults
+        """
+        static_params = {}
+        
+        try:
+            with open(file_path, 'r', encoding='utf-8') as f:
+                for line in f:
+                    if line.startswith('#') and not line.startswith('# CIR'):
+                        clean_line = line.strip('#').strip()
+                        
+                        # Handle space-separated format (new format)
+                        if '    ' in clean_line and ',' not in clean_line:
+                            parts = clean_line.split()
+                            if len(parts) >= 2:
+                                try:
+                                    param_name = parts[0].strip()
+                                    param_value = float(parts[1].strip())
+                                    static_params[param_name] = param_value
+                                except (ValueError, IndexError):
+                                    continue
+                        
+                        # Handle comma-separated format (legacy format)
+                        elif ',' in clean_line:
+                            parts = clean_line.split(',')
+                            if len(parts) == 2:
+                                try:
+                                    param_name = parts[0].strip()
+                                    param_value = float(parts[1].strip())
+                                    static_params[param_name] = param_value
+                                except (ValueError, IndexError):
+                                    continue
+                    elif not line.startswith('#'):
+                        break  # Stop at first non-comment line
+                        
+        except Exception as e:
+            logger.warning(f"Error extracting static parameters: {e}")
+        
+        # Validate and provide defaults for required parameters
+        required_params = {
+            'A_receiver_area_m2': 1e-4,          # Default receiver area
+            'FOV_receiver_rad': 1.22,            # ~70 degrees default FOV
+            'T_s_optical_filter_gain': 1.0,      # No filtering by default
+            'g_optical_concentration': 1.0,      # No concentration by default
+            'm_led_lambertian_order': 1.0,       # Lambertian order 
+            'c_light_speed_ms': 3e8              # Speed of light
+        }
+        
+        for param, default_value in required_params.items():
+            if param not in static_params:
+                logger.warning(f"Missing required parameter: {param}, using default: {default_value}")
+                static_params[param] = default_value
+        
+        # Log extracted parameters
+        logger.info(f"Extracted static parameters: {list(static_params.keys())}")
+        
+        return static_params
+    
+    def validate_fov_parameters(self, static_params: Dict[str, float]) -> bool:
+        """
+        Validate FOV and related parameters for unbiased calculation
+        
+        Args:
+            static_params: Dictionary of static parameters
+            
+        Returns:
+            True if parameters are valid, False otherwise
+        """
+        fov_rad = static_params.get('FOV_receiver_rad', 0)
+        
+        if fov_rad <= 0 or fov_rad > np.pi:
+            logger.error(f"Invalid FOV: {fov_rad} rad. Must be in (0, π)")
+            return False
+        
+        if fov_rad > np.pi/2:
+            logger.warning(f"Very wide FOV: {fov_rad:.3f} rad ({np.degrees(fov_rad):.1f}°). "
+                          f"Results may be less accurate for extreme angles.")
+        
+        # Validate receiver area
+        area = static_params.get('A_receiver_area_m2', 0)
+        if area <= 0:
+            logger.error(f"Invalid receiver area: {area} m². Must be positive.")
+            return False
+        
+        # Validate optical parameters
+        T_s = static_params.get('T_s_optical_filter_gain', 1.0)
+        g = static_params.get('g_optical_concentration', 1.0)
+        
+        if T_s < 0 or T_s > 1:
+            logger.warning(f"Unusual optical filter gain: {T_s}. Typically in [0,1].")
+        
+        if g < 1:
+            logger.warning(f"Optical concentration < 1: {g}. May indicate loss rather than gain.")
+        
+        logger.info(f"FOV validation passed: {np.degrees(fov_rad):.1f}°, "
+                   f"Area: {area:.2e} m², T_s: {T_s}, g: {g}")
+        
+        return True
+    
+    def check_data_format_compatibility(self, path_data: pd.DataFrame) -> Dict[str, bool]:
+        """
+        Check which normalization approach to use based on available fields
+        
+        Args:
+            path_data: DataFrame to check for field compatibility
+            
+        Returns:
+            Dictionary with compatibility information
+        """
+        compatibility = {
+            'has_new_format': False,
+            'has_legacy_format': False,
+            'has_partial_new': False,
+            'recommended_approach': 'unknown',
+            'missing_fields': []
+        }
+        
+        # Check for new format fields (complete unbiased normalization)
+        new_fields = ['PrimaryRayPdfW', 'Radiance_R', 'Radiance_G', 'Radiance_B']
+        present_new_fields = [field for field in new_fields if field in path_data.columns]
+        missing_new_fields = [field for field in new_fields if field not in path_data.columns]
+        
+        # Check for legacy format fields
+        legacy_fields = ['OriginalEmittedPower_W', 'EmittedPower_W']
+        present_legacy_fields = [field for field in legacy_fields if field in path_data.columns]
+        
+        # Determine compatibility status
+        has_complete_new = len(missing_new_fields) == 0
+        has_partial_new = len(present_new_fields) > 0 and len(missing_new_fields) > 0
+        has_legacy = len(present_legacy_fields) > 0
+        
+        compatibility['has_new_format'] = has_complete_new
+        compatibility['has_partial_new'] = has_partial_new
+        compatibility['has_legacy_format'] = has_legacy
+        compatibility['missing_fields'] = missing_new_fields
+        
+        # Determine recommended approach
+        if has_complete_new:
+            compatibility['recommended_approach'] = 'unbiased_complete'
+            logger.info("Complete new format detected: using full unbiased normalization")
+        elif has_partial_new:
+            compatibility['recommended_approach'] = 'hybrid_fallback'
+            logger.warning(f"Partial new format detected. Missing fields: {missing_new_fields}")
+        elif has_legacy:
+            compatibility['recommended_approach'] = 'legacy_fallback'
+            logger.warning("Legacy format detected: falling back to old normalization method")
+        else:
+            compatibility['recommended_approach'] = 'error'
+            logger.error("No compatible data format detected")
+        
+        return compatibility
     
     def validate_chunk(self, chunk: pd.DataFrame) -> Tuple[pd.DataFrame, Dict]:
         """

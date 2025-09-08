@@ -238,7 +238,7 @@ class CIRWorkflowOrchestrator:
             logger.info("Phase 3: CIR calculation execution")
             calc_start = time.time()
             
-            cir_results = self._execute_calculations(data, analysis_name)
+            cir_results = self._execute_calculations(data, analysis_name, input_csv)
             self._validate_calculation_results(cir_results)
             
             calc_time = (time.time() - calc_start) * 1000
@@ -364,13 +364,29 @@ class CIRWorkflowOrchestrator:
         
         logger.info(f"Data quality validation passed: {quality.quality_percentage:.1f}%")
     
-    def _execute_calculations(self, data: pd.DataFrame, analysis_name: str) -> CIRResultData:
-        """Execute CIR calculations with caching and validation"""
-        # Generate cache key for computation
+    def _execute_calculations(self, data: pd.DataFrame, analysis_name: str, 
+                            input_csv: Path) -> CIRResultData:
+        """Execute CIR calculations with enhanced unbiased normalization support"""
+        
+        # Extract static parameters from input file
+        static_params = self.data_processor.extract_static_parameters_enhanced(input_csv)
+        
+        # Validate static parameters
+        if not self.data_processor.validate_fov_parameters(static_params):
+            raise CalculationError("Invalid static parameters in input file")
+        
+        logger.info(f"Extracted static parameters: {list(static_params.keys())}")
+        
+        # Check data format compatibility
+        compatibility = self.data_processor.check_data_format_compatibility(data)
+        logger.info(f"Data format compatibility: {compatibility['recommended_approach']}")
+        
+        # Generate cache key for computation (include static params)
         import hashlib
         data_hash = hashlib.md5(pd.util.hash_pandas_object(data).values).hexdigest()
         config_hash = hashlib.md5(str(self.config).encode()).hexdigest()
-        cache_key = f"cir_calculation_{data_hash}_{config_hash}"
+        static_hash = hashlib.md5(str(sorted(static_params.items())).encode()).hexdigest()
+        cache_key = f"cir_calculation_{data_hash}_{config_hash}_{static_hash}"
         
         # Try to get from cache first
         try:
@@ -382,26 +398,47 @@ class CIRWorkflowOrchestrator:
             logger.warning(f"Cache retrieval failed: {e}")
         
         # Perform fresh calculation
-        logger.info("Performing fresh CIR calculation")
+        logger.info("Performing fresh CIR calculation with enhanced normalization")
         
-        # Prepare channel parameters
+        # Prepare enhanced channel parameters with static parameters
         channel_params = ChannelParameters(
             led_power_W=sum(led.power_W for led in self.config.led_sources),
-            receiver_area_m2=sum(pd.area_m2 for pd in self.config.photodetectors),
-            optical_filter_gain=1.0,  # Average from config
-            optical_concentration=1.0,  # Average from config
-            lambertian_order=1.0,  # Average from config
+            receiver_area_m2=static_params.get('A_receiver_area_m2', 
+                                               sum(pd.area_m2 for pd in self.config.photodetectors)),
+            optical_filter_gain=static_params.get('T_s_optical_filter_gain', 1.0),
+            optical_concentration=static_params.get('g_optical_concentration', 1.0),
+            lambertian_order=static_params.get('m_led_lambertian_order', 1.0),
             refractive_index=self.config.system.refractive_index,
-            light_speed=self.config.system.light_speed
+            light_speed=static_params.get('c_light_speed_ms', 3e8),
+            static_params=static_params  # NEW: Pass all static parameters
+        )
+        
+        # Log channel parameters summary
+        param_summary = channel_params.get_summary()
+        logger.info(f"Channel parameters: LED={param_summary['led_power_W']:.2e}W, "
+                   f"Area={param_summary['receiver_area_m2']:.2e}m², "
+                   f"FOV={np.degrees(static_params.get('FOV_receiver_rad', 1.22)):.1f}°")
+        
+        # Initialize path engine WITHOUT old normalization
+        self.path_engine = VectorizedPathEngine(
+            normalize_power=False,  # DISABLE old normalization completely
+            num_workers=self.config.system.parallel_workers
         )
         
         # Execute path-based calculation for NEE paths (prefer IsNEEPath when available)
         nlos_data = data[data['IsNEEPath'] == 1] if ('IsNEEPath' in data.columns) else data[data['ReflectionCount'] > 0]
         if len(nlos_data) > 0:
-            # Calculate powers and delays separately
+            # Calculate powers using new unbiased method (when available)
             nlos_powers = self.path_engine.calculate_powers(nlos_data, channel_params)
             nlos_delays = self.path_engine.calculate_delays(nlos_data, channel_params) 
-            nlos_gains = nlos_powers / nlos_data['OriginalEmittedPower_W'].values  # Path gains
+            
+            # Calculate path gains (for compatibility with legacy code)
+            # Note: For unbiased calculation, this is mainly for logging purposes
+            original_powers = nlos_data.get('OriginalEmittedPower_W')
+            if original_powers is not None and len(original_powers) > 0:
+                nlos_gains = nlos_powers / np.maximum(original_powers.values, 1e-15)
+            else:
+                nlos_gains = np.ones_like(nlos_powers)  # Fallback for new format
             
             nlos_result = CalculationResult(
                 received_powers=nlos_powers,
@@ -410,6 +447,13 @@ class CIRWorkflowOrchestrator:
                 computation_time_ms=0,  # Will calculate properly later
                 paths_processed=len(nlos_data)
             )
+            
+            # Log calculation method used
+            if compatibility['recommended_approach'] == 'unbiased_complete':
+                logger.info(f"Used unbiased normalization for {len(nlos_data)} NLoS paths")
+            else:
+                logger.warning(f"Used legacy calculation for {len(nlos_data)} NLoS paths")
+                
         else:
             nlos_result = CalculationResult(
                 received_powers=np.array([]),

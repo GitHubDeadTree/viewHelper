@@ -14,7 +14,7 @@ Date: 2025-01-22
 
 import numpy as np
 import pandas as pd
-from typing import Dict, List, Tuple, Optional, Union, Protocol
+from typing import Dict, List, Tuple, Optional, Union, Protocol, Any
 from dataclasses import dataclass
 from abc import ABC, abstractmethod
 import logging
@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class ChannelParameters:
-    """VLC channel parameters for calculations"""
+    """Enhanced VLC channel parameters with static parameter support"""
     led_power_W: float
     receiver_area_m2: float
     optical_filter_gain: float
@@ -33,6 +33,85 @@ class ChannelParameters:
     lambertian_order: float
     refractive_index: float = 1.0
     light_speed: float = 3e8
+    
+    # NEW: Support for static parameters from CSV header
+    static_params: Optional[Dict[str, float]] = None
+    
+    def __post_init__(self):
+        """Initialize and validate parameters using static parameters if available"""
+        if self.static_params is None:
+            self.static_params = {}
+        
+        # Override individual parameters with static parameters if available
+        # This allows CSV header parameters to take precedence
+        if 'A_receiver_area_m2' in self.static_params:
+            self.receiver_area_m2 = self.static_params['A_receiver_area_m2']
+            
+        if 'T_s_optical_filter_gain' in self.static_params:
+            self.optical_filter_gain = self.static_params['T_s_optical_filter_gain']
+            
+        if 'g_optical_concentration' in self.static_params:
+            self.optical_concentration = self.static_params['g_optical_concentration']
+            
+        if 'm_led_lambertian_order' in self.static_params:
+            self.lambertian_order = self.static_params['m_led_lambertian_order']
+            
+        if 'c_light_speed_ms' in self.static_params:
+            self.light_speed = self.static_params['c_light_speed_ms']
+        
+        # Add total LED power to static_params for validation if not present
+        if 'total_led_power' not in self.static_params:
+            self.static_params['total_led_power'] = self.led_power_W
+        
+        # Validate critical parameters
+        self._validate_parameters()
+    
+    def _validate_parameters(self):
+        """Validate parameter ranges and consistency"""
+        if self.receiver_area_m2 <= 0:
+            raise ValueError(f"Invalid receiver area: {self.receiver_area_m2} m². Must be positive.")
+        
+        if self.optical_filter_gain < 0 or self.optical_filter_gain > 1:
+            logger.warning(f"Unusual optical filter gain: {self.optical_filter_gain}. "
+                          f"Typically in [0,1] range.")
+        
+        if self.optical_concentration < 1:
+            logger.warning(f"Optical concentration < 1: {self.optical_concentration}. "
+                          f"Values < 1 indicate loss rather than concentration.")
+        
+        if self.lambertian_order < 0:
+            raise ValueError(f"Invalid Lambertian order: {self.lambertian_order}. Must be non-negative.")
+        
+        if self.light_speed <= 0:
+            raise ValueError(f"Invalid light speed: {self.light_speed} m/s. Must be positive.")
+        
+        # Validate FOV if present in static params
+        if 'FOV_receiver_rad' in self.static_params:
+            fov_rad = self.static_params['FOV_receiver_rad']
+            if fov_rad <= 0 or fov_rad > np.pi:
+                raise ValueError(f"Invalid FOV: {fov_rad} rad. Must be in (0, π).")
+    
+    def get_summary(self) -> Dict[str, Any]:
+        """Get a summary of all parameters for logging and debugging"""
+        summary = {
+            'led_power_W': self.led_power_W,
+            'receiver_area_m2': self.receiver_area_m2,
+            'optical_filter_gain': self.optical_filter_gain,
+            'optical_concentration': self.optical_concentration,
+            'lambertian_order': self.lambertian_order,
+            'refractive_index': self.refractive_index,
+            'light_speed': self.light_speed,
+            'has_static_params': self.static_params is not None,
+            'static_params_count': len(self.static_params) if self.static_params else 0
+        }
+        
+        # Add key static parameters to summary
+        if self.static_params:
+            for key in ['FOV_receiver_rad', 'total_led_power']:
+                if key in self.static_params:
+                    summary[key] = self.static_params[key]
+        
+        return summary
 
 @dataclass
 class CalculationResult:
@@ -84,14 +163,19 @@ class VectorizedPathEngine:
     
     def calculate_powers(self, path_data: pd.DataFrame, params: ChannelParameters) -> np.ndarray:
         """
-        Calculate received powers using vectorized VLC channel model
+        UPDATED: Calculate received powers using unbiased normalization when possible
+        
+        This method automatically detects the data format and chooses the appropriate
+        calculation method:
+        - New format (with PrimaryRayPdfW + Radiance_RGB): Complete unbiased calculation
+        - Legacy format: Falls back to old VLC channel model with deprecation warning
         
         Args:
             path_data: DataFrame with path information
-            params: Channel parameters
+            params: Enhanced channel parameters with static_params support
             
         Returns:
-            Array of received powers for each path
+            Array of received powers for each path (W)
         """
         if len(path_data) == 0:
             return np.array([])
@@ -99,14 +183,65 @@ class VectorizedPathEngine:
         import time
         start_time = time.time()
         
-        # Extract path parameters (vectorized)
+        # Check if new unbiased normalization fields are available
+        required_new_fields = ['PrimaryRayPdfW', 'Radiance_R', 'Radiance_G', 'Radiance_B']
+        has_new_fields = all(field in path_data.columns for field in required_new_fields)
+        
+        # Check if static parameters are available
+        has_static_params = hasattr(params, 'static_params') and params.static_params is not None
+        
+        if has_new_fields and has_static_params:
+            # Use complete unbiased calculation (PREFERRED)
+            logger.info("Using complete unbiased normalization with exact PDF and radiance")
+            received_powers = self.calculate_unbiased_powers_complete(
+                path_data, params.static_params
+            )
+            
+            # Validate the unbiased calculation
+            validation_results = self.validate_unbiased_calculation(
+                received_powers, path_data, params.static_params
+            )
+            
+            # Log key validation metrics
+            if 'pdf_integration' in validation_results:
+                pdf_ratio = validation_results['pdf_integration']['integration_ratio']
+                logger.info(f"PDF integration check: ratio = {pdf_ratio:.3f} (should be ~1.0)")
+            
+        else:
+            # Fallback to legacy method with warnings
+            if not has_new_fields:
+                logger.warning("New normalization fields not available. "
+                              f"Missing: {[f for f in required_new_fields if f not in path_data.columns]}")
+            if not has_static_params:
+                logger.warning("Static parameters not available in ChannelParameters")
+            
+            logger.warning("Falling back to DEPRECATED legacy calculation method")
+            received_powers = self._calculate_powers_legacy(path_data, params)
+        
+        computation_time = (time.time() - start_time) * 1000
+        total_power = np.sum(received_powers)
+        logger.info(f"Power calculation: {len(path_data)} paths in {computation_time:.1f}ms, "
+                   f"total: {total_power:.2e} W")
+        
+        return received_powers
+
+    def _calculate_powers_legacy(self, path_data: pd.DataFrame, params: ChannelParameters) -> np.ndarray:
+        """
+        DEPRECATED: Legacy power calculation for backward compatibility
+        
+        This method implements the old VLC channel model with optional empirical normalization.
+        It is kept for compatibility but should be replaced with unbiased calculation.
+        """
+        logger.warning("Using DEPRECATED legacy power calculation method")
+        
+        # Extract path parameters (vectorized) - old method
         distances = path_data['PathLength_m'].values
         emission_angles = path_data['EmissionAngle_rad'].values  
         reception_angles = path_data['ReceptionAngle_rad'].values
         reflectance_products = path_data['ReflectanceProduct'].values
         emitted_powers = path_data['OriginalEmittedPower_W'].values
         
-        # Vectorized VLC channel calculation
+        # Vectorized VLC channel calculation (old method)
         # H_i = (A * (m+1) * cos^m(phi_i) * cos(theta_i) * R_i) / (2*pi * d_i^2)
         
         # Lambertian emission pattern: cos^m(phi_i) 
@@ -212,8 +347,187 @@ class VectorizedPathEngine:
         
         return time_axis, cir_discrete
     
+    def calculate_luminance_from_rgb(self, radiance_r: np.ndarray, 
+                                   radiance_g: np.ndarray, 
+                                   radiance_b: np.ndarray,
+                                   method: str = 'photometric') -> np.ndarray:
+        """
+        Calculate luminance from RGB radiance values
+        
+        Args:
+            radiance_r, radiance_g, radiance_b: RGB radiance components (W/(m²·sr))
+            method: 'photometric' (ITU-R BT.709), 'average', or 'max'
+        
+        Returns:
+            Luminance array (W/(m²·sr))
+        """
+        if method == 'photometric':
+            # Standard photometric weights (ITU-R BT.709)
+            luminance = 0.2126 * radiance_r + 0.7152 * radiance_g + 0.0722 * radiance_b
+        elif method == 'average':
+            luminance = (radiance_r + radiance_g + radiance_b) / 3.0
+        elif method == 'max':
+            luminance = np.maximum(np.maximum(radiance_r, radiance_g), radiance_b)
+        else:
+            raise ValueError(f"Unknown luminance method: {method}")
+        
+        return luminance
+
+    def calculate_unbiased_powers_complete(self, path_data: pd.DataFrame, 
+                                         static_params: Dict[str, float],
+                                         luminance_method: str = 'photometric') -> np.ndarray:
+        """
+        Complete unbiased power calculation using exact Monte Carlo formula
+        
+        Implements the exact formula from normalization guide:
+        P_i = (A × L_i × cos(θ_i) × T_s × g) / PrimaryRayPdfW_i
+        
+        Args:
+            path_data: DataFrame with all required fields including new normalization data
+            static_params: Static parameters extracted from CSV header
+            luminance_method: Method for RGB to luminance conversion
+        
+        Returns:
+            Array of unbiased received powers (W)
+        """
+        if len(path_data) == 0:
+            return np.array([])
+        
+        logger.info("Using complete unbiased normalization with exact PDF and radiance")
+        
+        # Extract required fields
+        reception_angles = path_data['ReceptionAngle_rad'].values
+        primary_ray_pdf = path_data['PrimaryRayPdfW'].values
+        radiance_r = path_data['Radiance_R'].values
+        radiance_g = path_data['Radiance_G'].values
+        radiance_b = path_data['Radiance_B'].values
+        
+        # Extract static parameters
+        A = static_params['A_receiver_area_m2']
+        T_s = static_params['T_s_optical_filter_gain']
+        g = static_params['g_optical_concentration']
+        
+        # Calculate luminance from RGB radiance
+        luminance = self.calculate_luminance_from_rgb(
+            radiance_r, radiance_g, radiance_b, method=luminance_method
+        )
+        
+        # Geometric factor: cos(reception_angle)
+        cos_reception = np.cos(reception_angles)
+        
+        # Numerical stability: avoid division by very small PDF values
+        stable_pdf = np.maximum(primary_ray_pdf, 1e-12)
+        
+        # Standard Monte Carlo unbiased estimation formula
+        # This is the core formula from the normalization guide
+        unbiased_powers = (A * luminance * cos_reception * T_s * g) / stable_pdf
+        
+        # Validate results
+        if not np.all(np.isfinite(unbiased_powers)):
+            invalid_count = np.sum(~np.isfinite(unbiased_powers))
+            logger.warning(f"Found {invalid_count} invalid power values, setting to zero")
+            unbiased_powers = np.where(np.isfinite(unbiased_powers), unbiased_powers, 0.0)
+        
+        # Log computation summary
+        total_power = np.sum(unbiased_powers)
+        mean_power = np.mean(unbiased_powers)
+        logger.info(f"Unbiased calculation: {len(path_data)} paths, "
+                   f"total power: {total_power:.2e} W, mean: {mean_power:.2e} W")
+        
+        return unbiased_powers
+
+    def validate_unbiased_calculation(self, powers: np.ndarray, 
+                                    path_data: pd.DataFrame,
+                                    static_params: Dict[str, float]) -> Dict[str, Any]:
+        """
+        Comprehensive validation of unbiased calculation results
+        
+        Args:
+            powers: Calculated power array
+            path_data: Original path data
+            static_params: Static parameters
+            
+        Returns:
+            Dictionary with validation results and statistics
+        """
+        validation_results = {
+            'total_paths': len(powers),
+            'finite_powers': np.sum(np.isfinite(powers)),
+            'positive_powers': np.sum(powers > 0),
+            'zero_powers': np.sum(powers == 0),
+            'total_received_power': np.sum(powers),
+            'max_power': np.max(powers) if len(powers) > 0 else 0,
+            'mean_power': np.mean(powers) if len(powers) > 0 else 0,
+            'power_std': np.std(powers) if len(powers) > 0 else 0
+        }
+        
+        # Validate PDF integration (should approximate FOV solid angle)
+        if 'PrimaryRayPdfW' in path_data.columns and len(path_data) > 0:
+            pdf_values = path_data['PrimaryRayPdfW'].values
+            pdf_reciprocal_mean = np.mean(1.0 / pdf_values)
+            fov_rad = static_params.get('FOV_receiver_rad', 1.22)
+            theoretical_solid_angle = 2 * np.pi * (1 - np.cos(fov_rad / 2))
+            
+            validation_results['pdf_integration'] = {
+                'observed_solid_angle_approx': pdf_reciprocal_mean,
+                'theoretical_solid_angle': theoretical_solid_angle,
+                'integration_ratio': pdf_reciprocal_mean / theoretical_solid_angle,
+                'pdf_min': np.min(pdf_values),
+                'pdf_max': np.max(pdf_values),
+                'pdf_mean': np.mean(pdf_values)
+            }
+        
+        # Energy conservation check (if total LED power is known)
+        led_power_estimate = static_params.get('total_led_power', None)
+        if led_power_estimate:
+            energy_ratio = validation_results['total_received_power'] / led_power_estimate
+            validation_results['energy_conservation'] = {
+                'led_power_estimate': led_power_estimate,
+                'received_power': validation_results['total_received_power'],
+                'energy_ratio': energy_ratio,
+                'conservation_ok': 0.01 <= energy_ratio <= 1.0
+            }
+        
+        # Radiance statistics
+        if all(col in path_data.columns for col in ['Radiance_R', 'Radiance_G', 'Radiance_B']):
+            radiance_r = path_data['Radiance_R'].values
+            radiance_g = path_data['Radiance_G'].values
+            radiance_b = path_data['Radiance_B'].values
+            
+            validation_results['radiance_stats'] = {
+                'r_mean': np.mean(radiance_r),
+                'g_mean': np.mean(radiance_g), 
+                'b_mean': np.mean(radiance_b),
+                'r_max': np.max(radiance_r),
+                'g_max': np.max(radiance_g),
+                'b_max': np.max(radiance_b),
+                'total_radiance_paths': len(radiance_r)
+            }
+        
+        # Log validation summary
+        logger.info(f"Unbiased calculation validation:")
+        logger.info(f"  - Total paths: {validation_results['total_paths']}")
+        logger.info(f"  - Finite powers: {validation_results['finite_powers']}")
+        logger.info(f"  - Positive powers: {validation_results['positive_powers']}")
+        logger.info(f"  - Total received: {validation_results['total_received_power']:.2e} W")
+        logger.info(f"  - Mean power: {validation_results['mean_power']:.2e} W")
+        logger.info(f"  - Power std: {validation_results['power_std']:.2e} W")
+        
+        return validation_results
+    
     def _apply_normalization(self, powers: np.ndarray, total_led_power: float) -> np.ndarray:
-        """Apply power normalization to ensure energy conservation"""
+        """
+        DEPRECATED: Old normalization method with unphysical scaling
+        
+        This method is kept for backward compatibility but should not be used.
+        Use calculate_unbiased_powers_complete instead for proper physics-based calculation.
+        
+        WARNING: This method violates energy conservation and produces 
+        sample-dependent results. It will be removed in future versions.
+        """
+        logger.warning("Using DEPRECATED normalization method. "
+                      "Consider upgrading to unbiased calculation for physical accuracy.")
+        
         total_received = np.sum(powers)
         
         if total_received <= 0:
