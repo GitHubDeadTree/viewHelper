@@ -372,6 +372,38 @@ class VectorizedPathEngine:
             raise ValueError(f"Unknown luminance method: {method}")
         
         return luminance
+    
+    def calculate_led_theoretical_solid_angle(self, static_params: Dict[str, float]) -> float:
+        """
+        Calculate theoretical LED emission solid angle based on Lambertian order
+        
+        Args:
+            static_params: Static parameters containing lambertian_order
+            
+        Returns:
+            Theoretical emission solid angle (steradians)
+        """
+        lambertian_order = static_params.get('m_led_lambertian_order', 1.0)
+        
+        # For Lambertian emitter: Omega = 2*pi * (1 - cos(theta_half))
+        # where theta_half is the half-power angle
+        # Relationship: m = -ln(2) / ln(cos(theta_half))
+        # Solve for theta_half: theta_half = arccos(exp(-ln(2)/m)) = arccos(2^(-1/m))
+        
+        if lambertian_order <= 0:
+            logger.warning(f"Invalid Lambertian order: {lambertian_order}, using 1.0")
+            lambertian_order = 1.0
+        
+        # Calculate half-power angle from Lambertian order
+        cos_half_angle = np.power(0.5, 1.0 / lambertian_order)
+        
+        # Theoretical solid angle for Lambertian emitter
+        theoretical_solid_angle = 2 * np.pi * (1 - cos_half_angle)
+        
+        logger.debug(f"LED theoretical solid angle: {theoretical_solid_angle:.4f} sr "
+                    f"(m={lambertian_order:.2f}, half-angle={np.degrees(np.arccos(cos_half_angle)):.1f}°)")
+        
+        return theoretical_solid_angle
 
     def calculate_unbiased_powers_complete(self, path_data: pd.DataFrame, 
                                          static_params: Dict[str, float],
@@ -433,6 +465,37 @@ class VectorizedPathEngine:
         mean_power = np.mean(unbiased_powers)
         logger.info(f"Unbiased calculation: {len(path_data)} paths, "
                    f"total power: {total_power:.2e} W, mean: {mean_power:.2e} W")
+        
+        # SOLID ANGLE CONSTRAINT CHECK
+        # Calculate total solid angle weight from PDF values
+        solid_angle_weights = 1.0 / stable_pdf
+        total_solid_angle = np.sum(solid_angle_weights)
+        
+        # Get LED theoretical emission solid angle limit
+        theoretical_solid_angle = self.calculate_led_theoretical_solid_angle(static_params)
+        
+        # Check if solid angle constraint is violated
+        solid_angle_ratio = total_solid_angle / theoretical_solid_angle
+        
+        if solid_angle_ratio > 1.0:
+            # Apply solid angle normalization
+            normalization_factor = 1.0 / solid_angle_ratio
+            unbiased_powers = unbiased_powers * normalization_factor
+            
+            logger.warning(f"Solid angle constraint violated! "
+                          f"Total sampled: {total_solid_angle:.4f} sr, "
+                          f"LED theoretical: {theoretical_solid_angle:.4f} sr "
+                          f"(ratio: {solid_angle_ratio:.3f})")
+            logger.info(f"Applied solid angle normalization factor: {normalization_factor:.4f}")
+            
+            # Update power statistics after normalization
+            normalized_total_power = np.sum(unbiased_powers)
+            logger.info(f"Power after solid angle normalization: {normalized_total_power:.2e} W")
+        else:
+            logger.info(f"Solid angle constraint satisfied: "
+                       f"sampled {total_solid_angle:.4f} sr / "
+                       f"theoretical {theoretical_solid_angle:.4f} sr "
+                       f"(ratio: {solid_angle_ratio:.3f})")
         
         return unbiased_powers
 
