@@ -15,6 +15,12 @@ tests/
 data*.csv
 test_data.csv
 CIRData_*.csv
+*.tsv
+*.parquet
+*.feather
+*.npy
+*.npz
+*.mat
 
 # Configuration Files (auto-generated)
 cir_config.json
@@ -34,6 +40,12 @@ debug/
 *.eps
 visualizations/
 plots/
+*.jpg
+*.jpeg
+*.tiff
+*.bmp
+*.gif
+*.webp
 
 # Cache and Temporary Files
 cache/
@@ -48,6 +60,11 @@ __pycache__/
 dist/
 build/
 .cache/
+*.db
+*.sqlite
+*.sqlite3
+*.db3
+*.mdb
 
 # Export Files
 *.json
@@ -57,6 +74,22 @@ build/
 *.xls
 *.zip
 *.tar.gz
+*.7z
+*.rar
+*.tar
+*.gz
+*.bz2
+*.xz
+*.zst
+
+# Large Binary / Model Files
+*.pt
+*.pth
+*.onnx
+*.pb
+*.ckpt
+*.weights
+*.tflite
 
 # System and IDE Files
 .DS_Store
