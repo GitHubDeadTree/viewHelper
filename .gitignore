@@ -23,9 +23,6 @@ CIRData_*.csv
 *.mat
 
 # Configuration Files (auto-generated)
-cir_config.json
-light_source_config*.json
-pd_config.json
 
 # Log Files and Debugging
 *.log
