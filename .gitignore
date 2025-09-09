@@ -7,6 +7,9 @@ results_*/
 output/
 exports/
 
+CLAUDE.md
+zReadme/
+tests/
 # Data Files
 *.csv
 data*.csv

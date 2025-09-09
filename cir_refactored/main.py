@@ -147,6 +147,10 @@ class CIRCalculatorApp:
         if args.quality_threshold is not None:
             config.system.quality_threshold = args.quality_threshold
         
+        # New: control LoS computation via CLI flag
+        if hasattr(args, 'no_los') and args.no_los:
+            config.system.compute_los = False
+        
         # Override export parameters
         if args.formats:
             config.export.formats = [f.strip() for f in args.formats.split(',')]
@@ -160,7 +164,8 @@ class CIRCalculatorApp:
         logger.info(f"Configuration overrides applied: "
                    f"workers={config.system.parallel_workers}, "
                    f"memory_limit={config.system.memory_limit_mb}MB, "
-                   f"formats={config.export.formats}")
+                   f"formats={config.export.formats}, "
+                   f"compute_los={getattr(config.system, 'compute_los', True)}")
     
     def _validate_configuration_only(self, args) -> int:
         """Validate configuration file and exit"""

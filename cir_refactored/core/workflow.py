@@ -463,8 +463,17 @@ class CIRWorkflowOrchestrator:
                 paths_processed=0
             )
         
-        # Execute LoS theoretical calculation
-        los_result = self._calculate_los_component()
+        # Execute LoS theoretical calculation (conditional)
+        if getattr(self.config.system, 'compute_los', True):
+            los_result = self._calculate_los_component()
+        else:
+            logger.info("LoS computation disabled by configuration (--no-los)")
+            los_result = type('LoSResult', (), {
+                'received_powers': np.array([]),
+                'propagation_delays': np.array([]),
+                'channel_gains': np.array([]),
+                'computation_time_ms': 0
+            })()
         
         # Combine results with length validation
         logger.debug(f"LoS results - Powers: {len(los_result.received_powers)}, Delays: {len(los_result.propagation_delays)}, Gains: {len(los_result.channel_gains)}")

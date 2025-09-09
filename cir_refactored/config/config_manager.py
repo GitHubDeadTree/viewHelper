@@ -234,6 +234,7 @@ class SystemConfiguration:
     time_resolution: float = 1e-9
     refractive_index: float = 1.0
     light_speed: float = 3e8
+    compute_los: bool = True
     
     def __post_init__(self):
         """Validate system configuration"""

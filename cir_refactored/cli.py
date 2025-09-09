@@ -168,6 +168,11 @@ Examples:
             action='store_true',
             help='Run performance benchmark and comparison'
         )
+        mode_group.add_argument(
+            '--no-los',
+            action='store_true',
+            help='Disable theoretical LoS component (compute NLoS only)'
+        )
         
         # Legacy compatibility arguments
         legacy_group = parser.add_argument_group('legacy compatibility')
