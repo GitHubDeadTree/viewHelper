@@ -490,27 +490,8 @@ class PerformanceOptimizer:
     @staticmethod
     def _optimize_for_scatter(data: Dict[str, Any]) -> Dict[str, Any]:
         """Optimize data for scatter plots"""
-        # Remove duplicate points for scatter plots
-        if 'EmissionAngle_rad' in data and 'ReceptionAngle_rad' in data:
-            try:
-                x = data['EmissionAngle_rad']
-                y = data['ReceptionAngle_rad']
-                
-                # Find unique combinations
-                points = np.column_stack([x, y])
-                unique_points, unique_indices = np.unique(points, axis=0, return_index=True)
-                
-                if len(unique_indices) < len(x):
-                    logger.info(f"Removed {len(x) - len(unique_indices)} duplicate points")
-                    
-                    # Apply indices to all related arrays
-                    for key, value in data.items():
-                        if isinstance(value, np.ndarray) and len(value) == len(x):
-                            data[key] = value[unique_indices]
-                            
-            except Exception as e:
-                logger.warning(f"Could not optimize for scatter plot: {e}")
-        
+        # Angle-based deduplication disabled to preserve exact path counts and energy metrics
+        # Return data unchanged to avoid unintended point removal across relationship plots
         return data
     
     @staticmethod

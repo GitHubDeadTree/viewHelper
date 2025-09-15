@@ -466,36 +466,41 @@ class VectorizedPathEngine:
         logger.info(f"Unbiased calculation: {len(path_data)} paths, "
                    f"total power: {total_power:.2e} W, mean: {mean_power:.2e} W")
         
-        # SOLID ANGLE CONSTRAINT CHECK
-        # Calculate total solid angle weight from PDF values
+        # SOLID ANGLE CONSTRAINT CHECK (using mean of 1/pdf)
+        # Monte Carlo estimator: E[1/pdf] = domain measure (solid angle)
+        # Use sample mean instead of sum to avoid implicit multiplication by N
         solid_angle_weights = 1.0 / stable_pdf
-        total_solid_angle = np.sum(solid_angle_weights)
+        observed_solid_angle = float(np.mean(solid_angle_weights))
+        sample_count = len(solid_angle_weights)
         
         # Get LED theoretical emission solid angle limit
         theoretical_solid_angle = self.calculate_led_theoretical_solid_angle(static_params)
         
-        # Check if solid angle constraint is violated
-        solid_angle_ratio = total_solid_angle / theoretical_solid_angle
+        # Check if solid angle constraint is violated with small tolerance
+        solid_angle_ratio = observed_solid_angle / theoretical_solid_angle if theoretical_solid_angle > 0 else 1.0
+        tolerance = 1e-3
         
-        if solid_angle_ratio > 1.0:
+        if solid_angle_ratio > 1.0 + tolerance:
             # Apply solid angle normalization
             normalization_factor = 1.0 / solid_angle_ratio
             unbiased_powers = unbiased_powers * normalization_factor
             
-            logger.warning(f"Solid angle constraint violated! "
-                          f"Total sampled: {total_solid_angle:.4f} sr, "
-                          f"LED theoretical: {theoretical_solid_angle:.4f} sr "
-                          f"(ratio: {solid_angle_ratio:.3f})")
+            logger.warning(
+                f"Solid angle constraint violated! Observed(mean 1/pdf): {observed_solid_angle:.4f} sr, "
+                f"LED theoretical: {theoretical_solid_angle:.4f} sr (ratio: {solid_angle_ratio:.3f}, "
+                f"samples: {sample_count})"
+            )
             logger.info(f"Applied solid angle normalization factor: {normalization_factor:.4f}")
             
             # Update power statistics after normalization
             normalized_total_power = np.sum(unbiased_powers)
             logger.info(f"Power after solid angle normalization: {normalized_total_power:.2e} W")
         else:
-            logger.info(f"Solid angle constraint satisfied: "
-                       f"sampled {total_solid_angle:.4f} sr / "
-                       f"theoretical {theoretical_solid_angle:.4f} sr "
-                       f"(ratio: {solid_angle_ratio:.3f})")
+            logger.info(
+                f"Solid angle constraint satisfied: observed(mean 1/pdf) {observed_solid_angle:.4f} sr / "
+                f"theoretical {theoretical_solid_angle:.4f} sr (ratio: {solid_angle_ratio:.3f}, "
+                f"samples: {sample_count})"
+            )
         
         return unbiased_powers
 

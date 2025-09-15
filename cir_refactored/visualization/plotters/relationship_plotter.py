@@ -88,12 +88,9 @@ class RelationshipPlotter(BasePlotter):
             # Optimize data for plotting
             optimized_data = PerformanceOptimizer.optimize_for_plotting(data, 'relationship')
             
-            # Sample if dataset is too large
-            sampled_data, optimization_result = get_data_sampler().sample_data(optimized_data)
-            
-            if optimization_result.compression_ratio < 1.0:
-                logger.info(f"Sampled data: {optimization_result.original_size} -> "
-                           f"{optimization_result.optimized_size} points")
+            # Disable sampling for all relationship plots to preserve full path counts
+            sampled_data = optimized_data
+            optimization_result = None
             
             # Generate specific plot type
             if plot_type == 'angle_power_3d':
