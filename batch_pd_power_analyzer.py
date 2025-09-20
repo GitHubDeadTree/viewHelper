@@ -192,17 +192,19 @@ class PositionParser:
                 logger.error(f"Could not decode file {file_path} with any encoding")
                 return {}
 
-            # Process lines
+            # Process lines with proper indexing
+            pd_index = 1  # Start from 1 and increment for each valid Transform
             for line_num, line in enumerate(lines, 1):
                 line = line.strip()
                 if not line:  # Skip empty lines
                     continue
 
-                parsed = cls.parse_transform_line(line, line_num)
+                parsed = cls.parse_transform_line(line, pd_index)  # Use pd_index instead of line_num
                 if parsed:
                     index, position, target = parsed
-                    positions[index] = PDPosition(index, position, target)
-                    logger.info(f"Loaded PD {index}: pos={position}, target={target}")
+                    positions[pd_index] = PDPosition(pd_index, position, target)  # Use pd_index consistently
+                    logger.debug(f"Loaded PD {pd_index}: pos={position}, target={target}")
+                    pd_index += 1  # Increment only for successful parses
                 else:
                     # Log parsing failures for debugging
                     if 'Transform' in line:
@@ -320,11 +322,18 @@ class NEEDataLoader:
 class HybridPowerCalculator:
     """Hybrid calculator combining LoS and NEE calculations with simplified implementation"""
 
-    def __init__(self, config_path: str):
-        """Initialize with system configuration"""
+    def __init__(self, config_path: str, nee_scaling_factor: float = 0.064775):
+        """Initialize with system configuration and NEE scaling factor
+
+        Args:
+            config_path: Path to configuration file
+            nee_scaling_factor: Scaling factor for NEE power (default: 0.064775 from optimization)
+        """
         with open(config_path, 'r') as f:
             self.config = json.load(f)
 
+        self.nee_scaling_factor = nee_scaling_factor
+        logger.info(f"NEE scaling factor set to: {self.nee_scaling_factor:.6f}")
         self._setup_led_configurations()
 
     def _setup_led_configurations(self):
@@ -417,10 +426,12 @@ class HybridPowerCalculator:
         return max(0.0, received_power)  # Ensure non-negative
 
     def calculate_hybrid_power(self, pd_position: PDPosition, nee_data: NEEData) -> PowerResult:
-        """Calculate combined LoS + NEE power with validation"""
+        """Calculate combined LoS + NEE power with validation and NEE scaling"""
         try:
             los_power = self.calculate_los_power(pd_position)
-            nee_power = nee_data.total_power
+            # Apply NEE scaling factor
+            nee_power_original = nee_data.total_power
+            nee_power = nee_power_original * self.nee_scaling_factor
 
             # Basic validation
             if los_power < 0:
@@ -432,6 +443,10 @@ class HybridPowerCalculator:
                 nee_power = 0.0
 
             total_power = los_power + nee_power
+
+            # Log scaling information for first few PDs
+            if pd_position.index <= 5:
+                logger.info(f"PD {pd_position.index}: NEE scaled from {nee_power_original:.2e}W to {nee_power:.2e}W (factor: {self.nee_scaling_factor:.6f})")
 
             return PowerResult(
                 pd_index=pd_position.index,
@@ -499,6 +514,8 @@ class PowerVisualization:
             azimuth_deg = np.degrees(azimuth_rad)
             # Normalize to 0-360 range
             azimuth_deg = azimuth_deg % 360
+            # Apply global azimuth offset to align coordinate systems
+            azimuth_deg = (azimuth_deg + 180) % 360
             angles.append(azimuth_deg)
 
         return np.array(angles)
@@ -665,11 +682,19 @@ class PowerVisualization:
 class BatchPDAnalyzer:
     """Main batch analyzer class"""
 
-    def __init__(self, nee_data_dir: str, position_file: str, config_file: str):
-        """Initialize batch analyzer"""
+    def __init__(self, nee_data_dir: str, position_file: str, config_file: str, nee_scaling_factor: float = 0.064775):
+        """Initialize batch analyzer with NEE scaling factor
+
+        Args:
+            nee_data_dir: Directory containing NEE CSV files
+            position_file: Path to position file
+            config_file: Path to configuration file
+            nee_scaling_factor: NEE scaling factor (default: 0.064775 from optimization)
+        """
         self.nee_data_dir = Path(nee_data_dir)
         self.position_file = position_file
         self.config_file = config_file
+        self.nee_scaling_factor = nee_scaling_factor
 
         # Setup logging
         logging.basicConfig(
@@ -679,14 +704,20 @@ class BatchPDAnalyzer:
 
         # Initialize components
         self.positions = PositionParser.load_positions(position_file)
-        self.calculator = HybridPowerCalculator(config_file)
+        self.calculator = HybridPowerCalculator(config_file, nee_scaling_factor)
+
+        logger.info(f"Initialized batch analyzer with NEE scaling factor: {nee_scaling_factor:.6f}")
+        logger.info(f"Total positions loaded: {len(self.positions)}")
 
     def load_all_nee_data(self) -> Dict[int, NEEData]:
         """Load all NEE data files"""
         nee_data = {}
 
         # Find all CSV files in the directory
-        csv_files = list(self.nee_data_dir.glob("CIR_viewpoint_*.csv"))
+        csv_files = sorted(
+            self.nee_data_dir.glob("CIR_viewpoint_*.csv"),
+            key=lambda p: int(re.search(r'viewpoint_(\d+)', p.name).group(1)) if re.search(r'viewpoint_(\d+)', p.name) else 0
+        )
 
         for csv_file in csv_files:
             # Extract viewpoint number from filename
@@ -711,7 +742,8 @@ class BatchPDAnalyzer:
         logger.info("Starting power calculations...")
         start_time = time.time()
 
-        for pd_index, position in self.positions.items():
+        for pd_index in sorted(self.positions.keys()):
+            position = self.positions[pd_index]
             if pd_index in nee_data:
                 try:
                     result = self.calculator.calculate_hybrid_power(position, nee_data[pd_index])
@@ -755,7 +787,7 @@ class BatchPDAnalyzer:
                 'Normal_X': result.normal_vector[0],
                 'Normal_Y': result.normal_vector[1],
                 'Normal_Z': result.normal_vector[2],
-                'Azimuth_Angle_deg': pd_pos.get_azimuth_angle_deg(),
+                'Azimuth_Angle_deg': (pd_pos.get_azimuth_angle_deg() + 180) % 360,
                 'Elevation_Angle_deg': pd_pos.get_elevation_angle_deg(),
                 'LOS_Power_W': result.los_power,
                 'NEE_Power_W': result.nee_power,
@@ -891,10 +923,16 @@ def main():
     position_file = "power_Rotation.txt"
     config_file = "cir_config_classroom.json"
 
+    # NEE scaling factor from optimization (0.064775)
+    nee_scaling_factor = 0.064775
+
     try:
-        # Create and run analyzer
-        analyzer = BatchPDAnalyzer(nee_data_dir, position_file, config_file)
+        # Create and run analyzer with NEE scaling
+        analyzer = BatchPDAnalyzer(nee_data_dir, position_file, config_file, nee_scaling_factor)
         results, main_plot, summary_plot, csv_file = analyzer.run_analysis()
+
+        print(f"\nNEE Scaling Factor Applied: {nee_scaling_factor:.6f}")
+        print(f"This reduces NEE power by {(1-nee_scaling_factor)*100:.1f}% to match experimental data")
 
         if results:
             print(f"\n{'='*60}")
