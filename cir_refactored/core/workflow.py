@@ -23,17 +23,17 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 # Import refactored modules
-from .data_processor import DataProcessor, DataQuality, ProcessingStats
-from .calculation_engine import VectorizedPathEngine, CalculationResult, ChannelParameters
-from .los_calculator import LoSCalculator, LEDConfiguration, PhotoDetectorConfiguration, LoSCalculationResult
-from .performance_optimizer import PerformanceOptimizer
-from ..persistence.data_store import DataStore, CIRResultData, StorageConfig
-from ..persistence.cache_manager import CacheManager
-from ..persistence.export_service import ExportService
-from ..visualization.plot_generator import IndependentVisualizationEngine
-from ..visualization import create_visualization_suite, PlotConfig, PlotRequest
-from ..config.config_manager import ConfigManager, CIRConfiguration
-from ..analysis import create_vlc_statistics_analyzer
+from cir_refactored.core.data_processor import DataProcessor, DataQuality, ProcessingStats
+from cir_refactored.core.calculation_engine import VectorizedPathEngine, CalculationResult, ChannelParameters
+from cir_refactored.core.los_calculator import LoSCalculator, LEDConfiguration, PhotoDetectorConfiguration, LoSCalculationResult
+from cir_refactored.core.performance_optimizer import PerformanceOptimizer
+from cir_refactored.persistence.data_store import DataStore, CIRResultData, StorageConfig
+from cir_refactored.persistence.cache_manager import CacheManager
+from cir_refactored.persistence.export_service import ExportService
+from cir_refactored.visualization.plot_generator import IndependentVisualizationEngine
+from cir_refactored.visualization import create_visualization_suite, PlotConfig, PlotRequest
+from cir_refactored.config.config_manager import ConfigManager, CIRConfiguration
+from cir_refactored.analysis import create_vlc_statistics_analyzer
 
 logger = logging.getLogger(__name__)
 
@@ -498,16 +498,50 @@ class CIRWorkflowOrchestrator:
                 f"Array length mismatch: powers({len(combined_powers)}), "
                 f"delays({len(combined_delays)}), gains({len(combined_gains)})"
             )
+
+        # NEW: Calculate CIR by reflection count if requested
+        reflection_cir_data = None
+        reflection_stats = None
+
+        # Check if reflection count analysis is enabled and data contains ReflectionCount
+        enable_reflection_analysis = getattr(self.config.system, 'enable_reflection_analysis', True)
+        if enable_reflection_analysis and 'ReflectionCount' in data.columns:
+            logger.info("Phase 3.1: Calculating CIR by reflection count")
+            reflection_start = time.time()
+
+            try:
+                # Get reflection count statistics
+                reflection_stats = self.path_engine.get_reflection_count_statistics(data)
+                logger.info(f"Reflection count distribution: {reflection_stats.get('unique_reflection_counts', 0)} levels")
+
+                # Calculate CIR for each reflection count with 0.1ns resolution
+                time_resolution = getattr(self.config.system, 'time_resolution', 1e-10)  # Default 0.1ns
+                max_reflections = getattr(self.config.system, 'max_reflection_count', None)
+
+                reflection_cir_data = self.path_engine.calculate_cir_by_reflection_count(
+                    data, channel_params,
+                    time_resolution=time_resolution,
+                    max_reflections=max_reflections
+                )
+
+                reflection_time = (time.time() - reflection_start) * 1000
+                logger.info(f"Reflection count CIR analysis completed in {reflection_time:.1f}ms")
+
+            except Exception as e:
+                logger.warning(f"Reflection count analysis failed: {e}")
+                reflection_cir_data = None
+                reflection_stats = None
         
-        # Generate time axis and discrete CIR
+        # Generate time axis and discrete CIR with 0.1ns resolution
+        time_resolution = getattr(self.config.system, 'time_resolution', 1e-10)  # Default 0.1ns
         if len(combined_delays) > 0:
             max_delay = np.max(combined_delays) * 1.2  # 20% margin
-            time_steps = int(max_delay / self.config.system.time_resolution) + 1
-            time_axis = np.linspace(0, max_delay, time_steps)
-            
-            # Discretize CIR
+            time_steps = int(max_delay / time_resolution) + 1
+            time_axis = np.arange(time_steps) * time_resolution  # Use arange for precise 0.1ns steps
+
+            # Discretize CIR with precise time resolution
             cir_discrete = np.zeros(len(time_axis))
-            delay_indices = np.round(combined_delays / self.config.system.time_resolution).astype(int)
+            delay_indices = np.round(combined_delays / time_resolution).astype(int)
             delay_indices = np.clip(delay_indices, 0, len(cir_discrete) - 1)
             
             for i, power in enumerate(combined_powers):
@@ -516,9 +550,9 @@ class CIRWorkflowOrchestrator:
             time_axis = np.array([0.0])
             cir_discrete = np.array([0.0])
         
-        # Create result data
+        # Create result data with reflection count information
         total_computation_time = los_result.computation_time_ms + nlos_result.computation_time_ms
-        
+
         cir_results = CIRResultData(
             received_powers=combined_powers,
             propagation_delays=combined_delays,
@@ -529,6 +563,12 @@ class CIRWorkflowOrchestrator:
             parameters=self.config_manager.get_channel_parameters(),
             statistics=self._calculate_channel_statistics(combined_powers, combined_delays, cir_discrete)
         )
+
+        # NEW: Attach reflection count data if available
+        if reflection_cir_data is not None:
+            cir_results.reflection_cir_data = reflection_cir_data
+            cir_results.reflection_statistics = reflection_stats
+            logger.info(f"Attached reflection count data for {len(reflection_cir_data)} reflection levels")
         
         # Phase 3.5: Generate VLC channel statistics 
         logger.info("Phase 3.5: Generating VLC channel statistics")
@@ -867,15 +907,15 @@ class CIRWorkflowOrchestrator:
         
         return plot_files
     
-    def _export_results_safely(self, results: CIRResultData, 
+    def _export_results_safely(self, results: CIRResultData,
                              name: str, output_dir: Path) -> Dict[str, Path]:
         """Export results in multiple formats with graceful error handling"""
         export_files = {}
-        
+
         # Separate data formats from image formats
         data_formats = ['csv', 'json', 'hdf5', 'excel']
         image_formats = ['png', 'pdf', 'svg']
-        
+
         for format_type in self.config.export.formats:
             try:
                 if format_type in data_formats:
@@ -885,25 +925,45 @@ class CIRWorkflowOrchestrator:
                         results.to_dict(), name, format_type
                     )
                     export_files[format_type] = Path(metadata.source_name)
-                    
+
                 elif format_type in image_formats:
                     # Image formats are handled by visualization generation
                     logger.info(f"Image format {format_type} handled by visualization system")
                     continue
-                    
+
                 else:
                     logger.warning(f"Unknown export format: {format_type}")
                     continue
-                
+
             except Exception as e:
                 logger.warning(f"Export to {format_type} failed: {e}")
                 continue  # Try other formats
-        
+
+        # NEW: Export reflection count data if available
+        if hasattr(results, 'reflection_cir_data') and results.reflection_cir_data is not None:
+            logger.info("Exporting reflection count CIR data")
+            try:
+                reflection_exports = self.export_service.export_reflection_count_cir(
+                    results.reflection_cir_data,
+                    results.reflection_statistics or {},
+                    f"{name}_reflection",
+                    formats=['csv']  # Start with CSV export
+                )
+
+                # Add reflection export files to main export files
+                for format_type, metadata in reflection_exports.items():
+                    export_files[f'reflection_{format_type}'] = Path(metadata.source_name)
+
+                logger.info(f"Successfully exported reflection count data to {len(reflection_exports)} formats")
+
+            except Exception as e:
+                logger.warning(f"Failed to export reflection count data: {e}")
+
         if export_files:
             logger.info(f"Successfully exported to {len(export_files)} formats")
         else:
             logger.warning("All export formats failed")
-        
+
         return export_files
     
     def _calculate_channel_statistics(self, powers: np.ndarray, delays: np.ndarray, 

@@ -300,7 +300,7 @@ class VectorizedPathEngine:
         return delays
     
     def calculate_cir(self, path_data: pd.DataFrame, params: ChannelParameters,
-                     time_resolution: float = 1e-9, max_delay_factor: float = 1.2) -> Tuple[np.ndarray, np.ndarray]:
+                     time_resolution: float = 1e-10, max_delay_factor: float = 1.2) -> Tuple[np.ndarray, np.ndarray]:
         """
         Calculate discrete CIR using efficient binning
         
@@ -344,8 +344,156 @@ class VectorizedPathEngine:
         
         computation_time = (time.time() - start_time) * 1000
         logger.debug(f"CIR calculation: {num_bins} bins in {computation_time:.1f}ms")
-        
+
         return time_axis, cir_discrete
+
+    def calculate_cir_by_reflection_count(self, path_data: pd.DataFrame, params: ChannelParameters,
+                                        time_resolution: float = 1e-10, max_delay_factor: float = 1.2,
+                                        max_reflections: Optional[int] = None) -> Dict[int, Tuple[np.ndarray, np.ndarray]]:
+        """
+        Calculate CIR separated by reflection count for detailed multipath analysis
+
+        This method enables detailed analysis of different propagation mechanisms:
+        - Reflection count 0: Line-of-Sight (LoS) paths
+        - Reflection count 1: Single-bounce paths
+        - Reflection count 2+: Multiple-bounce paths
+
+        Args:
+            path_data: DataFrame with path information including ReflectionCount
+            params: Channel parameters
+            time_resolution: Time resolution in seconds (default: 0.1ns)
+            max_delay_factor: Factor to extend max delay for time axis
+            max_reflections: Maximum reflection count to process (None = auto-detect)
+
+        Returns:
+            Dictionary mapping reflection_count -> (time_axis, cir_discrete)
+        """
+        if len(path_data) == 0:
+            return {0: (np.array([0]), np.array([0]))}
+
+        import time
+        start_time = time.time()
+
+        # Validate ReflectionCount column exists
+        if 'ReflectionCount' not in path_data.columns:
+            logger.error("ReflectionCount column not found in path data")
+            raise ValueError("ReflectionCount column is required for reflection-count-based CIR calculation")
+
+        # Get unique reflection counts and validate
+        reflection_counts = path_data['ReflectionCount'].unique()
+        reflection_counts = reflection_counts[np.isfinite(reflection_counts)]  # Remove NaN values
+        reflection_counts = reflection_counts[reflection_counts >= 0]  # Remove negative values
+        reflection_counts = np.sort(reflection_counts.astype(int))
+
+        if len(reflection_counts) == 0:
+            logger.warning("No valid reflection counts found in data")
+            return {0: (np.array([0]), np.array([0]))}
+
+        # Apply max_reflections limit if specified
+        if max_reflections is not None:
+            reflection_counts = reflection_counts[reflection_counts <= max_reflections]
+
+        logger.info(f"Processing CIR for reflection counts: {reflection_counts}")
+
+        # Calculate powers and delays for all paths (vectorized)
+        received_powers = self.calculate_powers(path_data, params)
+        delays = self.calculate_delays(path_data, params)
+
+        if len(received_powers) == 0 or len(delays) == 0:
+            return {0: (np.array([0]), np.array([0]))}
+
+        # Determine global time axis to ensure consistency across all reflection counts
+        max_delay = delays.max() * max_delay_factor
+        num_bins = int(max_delay / time_resolution) + 1
+        global_time_axis = np.arange(num_bins) * time_resolution
+
+        logger.info(f"Global time axis: {num_bins} bins, resolution: {time_resolution*1e9:.1f} ns, "
+                   f"max delay: {max_delay*1e9:.1f} ns")
+
+        # Process each reflection count separately
+        cir_results = {}
+        total_power_all = np.sum(received_powers)
+
+        for refl_count in reflection_counts:
+            # Filter paths for this reflection count
+            refl_mask = (path_data['ReflectionCount'] == refl_count)
+            refl_powers = received_powers[refl_mask]
+            refl_delays = delays[refl_mask]
+
+            if len(refl_powers) == 0:
+                # No paths for this reflection count
+                cir_results[refl_count] = (global_time_axis, np.zeros(num_bins))
+                logger.debug(f"Reflection count {refl_count}: 0 paths")
+                continue
+
+            # Efficient binning using numpy digitize
+            bin_indices = np.digitize(refl_delays, global_time_axis) - 1
+            valid_mask = (bin_indices >= 0) & (bin_indices < num_bins)
+
+            # Use bincount for fast aggregation
+            cir_discrete = np.bincount(
+                bin_indices[valid_mask],
+                weights=refl_powers[valid_mask],
+                minlength=num_bins
+            )
+
+            cir_results[refl_count] = (global_time_axis, cir_discrete)
+
+            # Log statistics for this reflection count
+            refl_total_power = np.sum(refl_powers)
+            power_percentage = (refl_total_power / total_power_all * 100) if total_power_all > 0 else 0
+
+            logger.info(f"Reflection count {refl_count}: {len(refl_powers)} paths, "
+                       f"power: {refl_total_power:.2e} W ({power_percentage:.1f}%)")
+
+        computation_time = (time.time() - start_time) * 1000
+        logger.info(f"Reflection-count CIR calculation completed in {computation_time:.1f} ms")
+
+        return cir_results
+
+    def get_reflection_count_statistics(self, path_data: pd.DataFrame) -> Dict[str, Any]:
+        """
+        Generate comprehensive statistics for reflection count distribution
+
+        Args:
+            path_data: DataFrame with ReflectionCount column
+
+        Returns:
+            Dictionary with reflection count statistics
+        """
+        if 'ReflectionCount' not in path_data.columns:
+            return {'error': 'ReflectionCount column not found'}
+
+        refl_counts = path_data['ReflectionCount']
+        valid_counts = refl_counts[np.isfinite(refl_counts) & (refl_counts >= 0)]
+
+        if len(valid_counts) == 0:
+            return {'error': 'No valid reflection counts found'}
+
+        # Basic statistics
+        unique_counts = np.unique(valid_counts.astype(int))
+        count_distribution = {}
+
+        for count in unique_counts:
+            mask = (refl_counts == count)
+            count_distribution[int(count)] = {
+                'path_count': int(np.sum(mask)),
+                'percentage': float(np.sum(mask) / len(path_data) * 100)
+            }
+
+        stats = {
+            'total_paths': len(path_data),
+            'valid_reflection_paths': len(valid_counts),
+            'invalid_reflection_paths': len(path_data) - len(valid_counts),
+            'unique_reflection_counts': len(unique_counts),
+            'min_reflection_count': int(np.min(unique_counts)),
+            'max_reflection_count': int(np.max(unique_counts)),
+            'mean_reflection_count': float(np.mean(valid_counts)),
+            'median_reflection_count': float(np.median(valid_counts)),
+            'reflection_distribution': count_distribution
+        }
+
+        return stats
     
     def calculate_luminance_from_rgb(self, radiance_r: np.ndarray, 
                                    radiance_g: np.ndarray, 

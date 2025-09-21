@@ -47,19 +47,28 @@ class CLIInterface:
 Examples:
   Basic usage (auto-generate config):
     python main.py --input data.csv
-    
+
   With custom configuration:
     python main.py --input data.csv --config my_config.json
-    
+
   Specify output formats:
     python main.py --input data.csv --formats csv,json,png,hdf5
-    
+
+  High-resolution CIR analysis (0.1ns resolution):
+    python main.py --input data.csv --time-resolution 1e-10
+
+  Reflection count analysis with limits:
+    python main.py --input data.csv --max-reflections 5
+
+  Export only reflection count data:
+    python main.py --input data.csv --reflection-export-only
+
   Debug mode with verbose output:
     python main.py --input data.csv --debug --verbose
-    
+
   Performance benchmarking:
     python main.py --input data.csv --benchmark
-    
+
   Validate configuration only:
     python main.py --config my_config.json --validate-only
             """,
@@ -134,6 +143,30 @@ Examples:
             '--quality-threshold',
             type=float,
             help='Data quality threshold percentage (default: 90.0)'
+        )
+
+        # NEW: Calculation parameters
+        calc_group = parser.add_argument_group('calculation parameters')
+        calc_group.add_argument(
+            '--time-resolution',
+            type=float,
+            default=1e-10,
+            help='Time resolution in seconds (default: 1e-10 = 0.1ns)'
+        )
+        calc_group.add_argument(
+            '--max-reflections',
+            type=int,
+            help='Maximum reflection count to process (default: auto-detect from data)'
+        )
+        calc_group.add_argument(
+            '--disable-reflection-analysis',
+            action='store_true',
+            help='Disable reflection count analysis and export'
+        )
+        calc_group.add_argument(
+            '--reflection-export-only',
+            action='store_true',
+            help='Export only reflection count data (skip combined CIR)'
         )
         
         # Operation mode arguments

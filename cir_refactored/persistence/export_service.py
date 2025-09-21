@@ -87,17 +87,17 @@ class CSVExporter:
                     index=True,
                     float_format=f'%.{config.decimal_precision}f'
                 )
-                
+
             elif isinstance(data, dict) and 'cir_discrete' in data:
                 # Export CIR results - handle different array lengths
-                
+
                 # Separate time-domain CIR and path data (different lengths)
                 cir_data = {}
                 if 'time_axis' in data and data['time_axis'] is not None:
                     cir_data['Time_ns'] = np.array(data['time_axis']) * 1e9
                 if 'cir_discrete' in data and data['cir_discrete'] is not None:
                     cir_data['CIR_Power_W'] = data['cir_discrete']
-                
+
                 path_data = {}
                 if 'received_powers' in data and data['received_powers'] is not None:
                     path_data['Received_Powers_W'] = data['received_powers']
@@ -105,7 +105,7 @@ class CSVExporter:
                     path_data['Propagation_Delays_s'] = data['propagation_delays']
                 if 'path_gains' in data and data['path_gains'] is not None:
                     path_data['Path_Gains'] = data['path_gains']
-                
+
                 # Create separate files for different data types
                 if cir_data:
                     cir_df = pd.DataFrame(cir_data)
@@ -113,20 +113,24 @@ class CSVExporter:
                     base_name = file_path.stem
                     cir_path = file_path.parent / f"{base_name}_cir.csv"
                     cir_df.to_csv(cir_path, index=False, float_format=f'%.{config.decimal_precision}f')
-                
+
                 # Use path data for main export (more relevant for analysis)
                 if path_data:
                     df_data = path_data
                 else:
                     df_data = cir_data if cir_data else {'time': [0], 'power': [0]}
-                
+
                 df = pd.DataFrame(df_data)
                 df.to_csv(
                     file_path,
                     index=False,
                     float_format=f'%.{config.decimal_precision}f'
                 )
-                
+
+            elif isinstance(data, dict) and 'reflection_cir_data' in data:
+                # NEW: Export reflection-count-based CIR data
+                return self.export_cir_by_reflection_count(data, file_path, config)
+
             elif isinstance(data, np.ndarray):
                 # Export numpy array
                 if data.ndim == 1:
@@ -136,21 +140,21 @@ class CSVExporter:
                 else:
                     # Flatten higher dimensional arrays
                     df = pd.DataFrame({'Values': data.flatten()})
-                
+
                 df.to_csv(
                     file_path,
                     index=False,
                     float_format=f'%.{config.decimal_precision}f'
                 )
-                
+
             else:
                 raise ValueError(f"Unsupported data type for CSV export: {type(data)}")
-            
+
             # Calculate checksum
             import hashlib
             with open(file_path, 'rb') as f:
                 checksum = hashlib.md5(f.read()).hexdigest()
-            
+
             return ExportMetadata(
                 export_id=f"csv_{int(datetime.now().timestamp())}",
                 source_name=file_path.stem,
@@ -160,9 +164,120 @@ class CSVExporter:
                 checksum=checksum,
                 description="CSV export of calculation results"
             )
-            
+
         except Exception as e:
             logger.error(f"CSV export failed: {e}")
+            raise
+
+    def export_cir_by_reflection_count(self, data: Dict[str, Any], base_file_path: Path,
+                                     config: ExportConfiguration) -> ExportMetadata:
+        """
+        Export CIR data separated by reflection count
+
+        Creates multiple CSV files:
+        - {base_name}_CIR_Results.csv: Combined CIR from all reflection counts
+        - {base_name}_reflection_{count}_cir.csv: Individual reflection count CIR
+        - {base_name}_reflection_stats.csv: Reflection count statistics
+
+        Args:
+            data: Dictionary containing reflection_cir_data and optionally reflection_stats
+            base_file_path: Base file path for naming output files
+            config: Export configuration
+
+        Returns:
+            ExportMetadata for the main combined CIR file
+        """
+        try:
+            reflection_cir_data = data['reflection_cir_data']
+            base_name = base_file_path.stem
+            output_dir = base_file_path.parent
+
+            logger.info(f"Exporting CIR data for {len(reflection_cir_data)} reflection counts")
+
+            # Combine all reflection counts for main CIR file
+            if reflection_cir_data:
+                # Get the time axis (should be the same for all reflection counts)
+                time_axis = None
+                combined_cir = None
+
+                for refl_count, (t_axis, cir_values) in reflection_cir_data.items():
+                    if time_axis is None:
+                        time_axis = t_axis
+                        combined_cir = np.zeros_like(cir_values)
+
+                    combined_cir += cir_values
+
+                    # Export individual reflection count CIR
+                    refl_data = pd.DataFrame({
+                        'Time_ns': t_axis * 1e9,
+                        'CIR_Power_W': cir_values
+                    })
+
+                    refl_file_path = output_dir / f"{base_name}_reflection_{refl_count}_cir.csv"
+                    refl_data.to_csv(
+                        refl_file_path,
+                        index=False,
+                        float_format='%.12e'  # Use scientific notation to preserve small values
+                    )
+
+                    logger.debug(f"Exported reflection count {refl_count} CIR: {refl_file_path}")
+
+                # Export combined CIR file
+                combined_data = pd.DataFrame({
+                    'Time_ns': time_axis * 1e9,
+                    'CIR_Power_W': combined_cir
+                })
+
+                main_file_path = output_dir / f"{base_name}_CIR_Results.csv"
+                combined_data.to_csv(
+                    main_file_path,
+                    index=False,
+                    float_format=f'%.{config.decimal_precision}f'
+                )
+
+                logger.info(f"Exported combined CIR: {main_file_path}")
+
+            # Export reflection count statistics if available
+            if 'reflection_stats' in data:
+                stats = data['reflection_stats']
+
+                if 'reflection_distribution' in stats:
+                    # Create statistics CSV
+                    stats_data = []
+                    for refl_count, info in stats['reflection_distribution'].items():
+                        stats_data.append({
+                            'Reflection_Count': refl_count,
+                            'Path_Count': info['path_count'],
+                            'Percentage': info['percentage']
+                        })
+
+                    stats_df = pd.DataFrame(stats_data)
+                    stats_file_path = output_dir / f"{base_name}_reflection_stats.csv"
+                    stats_df.to_csv(
+                        stats_file_path,
+                        index=False,
+                        float_format='%.12e'  # Use scientific notation to preserve small values
+                    )
+
+                    logger.info(f"Exported reflection statistics: {stats_file_path}")
+
+            # Calculate checksum for main file
+            import hashlib
+            with open(main_file_path, 'rb') as f:
+                checksum = hashlib.md5(f.read()).hexdigest()
+
+            return ExportMetadata(
+                export_id=f"reflection_csv_{int(datetime.now().timestamp())}",
+                source_name=base_name,
+                export_format="CSV_Reflection_Count",
+                created_at=datetime.now().isoformat(),
+                file_size_bytes=main_file_path.stat().st_size,
+                checksum=checksum,
+                description=f"Reflection-count-based CIR export with {len(reflection_cir_data)} reflection levels"
+            )
+
+        except Exception as e:
+            logger.error(f"Reflection-count CSV export failed: {e}")
             raise
 
 class JSONExporter:
@@ -685,18 +800,18 @@ class ExportService:
                           config: Optional[ExportConfiguration] = None) -> Dict[str, ExportMetadata]:
         """
         Export CIR calculation results in multiple formats
-        
+
         Args:
             results_data: CIR results dictionary
             base_name: Base name for output files
             formats: List of export formats
             config: Export configuration
-            
+
         Returns:
             Dictionary of format -> metadata mappings
         """
         export_results = {}
-        
+
         for format_type in formats:
             try:
                 metadata = self.export_data(results_data, base_name, format_type, config)
@@ -704,7 +819,57 @@ class ExportService:
             except Exception as e:
                 logger.error(f"Failed to export {format_type} format: {e}")
                 continue
-        
+
+        return export_results
+
+    def export_reflection_count_cir(self, reflection_cir_data: Dict[int, Tuple[np.ndarray, np.ndarray]],
+                                   reflection_stats: Dict[str, Any], base_name: str,
+                                   formats: List[str] = ['csv'],
+                                   config: Optional[ExportConfiguration] = None) -> Dict[str, ExportMetadata]:
+        """
+        Export reflection-count-based CIR data in multiple formats
+
+        Args:
+            reflection_cir_data: Dictionary mapping reflection_count -> (time_axis, cir_discrete)
+            reflection_stats: Reflection count statistics
+            base_name: Base name for output files
+            formats: List of export formats
+            config: Export configuration
+
+        Returns:
+            Dictionary of format -> metadata mappings
+        """
+        if config is None:
+            config = ExportConfiguration()
+
+        # Prepare data for export
+        export_data = {
+            'reflection_cir_data': reflection_cir_data,
+            'reflection_stats': reflection_stats
+        }
+
+        export_results = {}
+
+        for format_type in formats:
+            try:
+                if format_type == 'csv':
+                    # Use specialized CSV export for reflection data
+                    file_path = self.output_dir / f"{base_name}_reflection_export.csv"
+                    metadata = self.exporters['csv'].export_cir_by_reflection_count(
+                        export_data, file_path, config
+                    )
+                else:
+                    # Use standard export for other formats
+                    metadata = self.export_data(export_data, f"{base_name}_reflection", format_type, config)
+
+                export_results[format_type] = metadata
+                self.export_history.append(metadata)
+
+            except Exception as e:
+                logger.error(f"Failed to export reflection-count data in {format_type} format: {e}")
+                continue
+
+        logger.info(f"Exported reflection-count CIR data in {len(export_results)} formats")
         return export_results
     
     def generate_analysis_report(self, results_data: Dict[str, Any], report_name: str,

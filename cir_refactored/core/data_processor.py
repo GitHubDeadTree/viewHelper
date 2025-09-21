@@ -519,11 +519,11 @@ class DataProcessor:
     def create_summary_report(self, quality: DataQuality, stats: ProcessingStats) -> str:
         """
         Create a formatted summary report
-        
+
         Args:
             quality: Data quality metrics
             stats: Processing statistics
-            
+
         Returns:
             Formatted report string
         """
@@ -540,25 +540,88 @@ Data Quality:
 Performance Metrics:
   Total Processing Time: {stats.total_time_ms:.1f} ms
   - Data Loading: {stats.load_time_ms:.1f} ms
-  - Validation: {stats.validation_time_ms:.1f} ms  
+  - Validation: {stats.validation_time_ms:.1f} ms
   - Processing: {stats.processing_time_ms:.1f} ms
   Memory Usage: {stats.memory_usage_mb:.1f} MB
   Processing Rate: {stats.rows_processed / (stats.total_time_ms / 1000):.0f} rows/second
 
 Validation Issues:
 """
-        
+
         if quality.validation_issues:
             for issue, count in quality.validation_issues.items():
                 report += f"  - {issue.replace('invalid_', '').replace('_', ' ').title()}: {count:,} rows\n"
         else:
             report += "  - None detected\n"
-        
+
         if quality.data_ranges:
             report += "\nData Ranges:\n"
             for col, (min_val, max_val) in quality.data_ranges.items():
                 report += f"  - {col}: [{min_val:.3e}, {max_val:.3e}]\n"
-        
+
         report += f"\n{'='*50}\n"
-        
+
+        return report
+
+    def generate_reflection_count_report(self, path_data: pd.DataFrame) -> str:
+        """
+        Generate detailed reflection count analysis report
+
+        Args:
+            path_data: DataFrame with ReflectionCount column
+
+        Returns:
+            Formatted reflection count report
+        """
+        if 'ReflectionCount' not in path_data.columns:
+            return "ReflectionCount column not found in data."
+
+        # Get reflection count statistics from calculation engine
+        from cir_refactored.core.calculation_engine import VectorizedPathEngine
+        engine = VectorizedPathEngine()
+        stats = engine.get_reflection_count_statistics(path_data)
+
+        if 'error' in stats:
+            return f"Error generating reflection count statistics: {stats['error']}"
+
+        report = f"""
+REFLECTION COUNT ANALYSIS REPORT
+{'='*60}
+
+Overall Statistics:
+  Total Paths: {stats['total_paths']:,}
+  Valid Reflection Paths: {stats['valid_reflection_paths']:,}
+  Invalid Reflection Paths: {stats['invalid_reflection_paths']:,}
+
+  Reflection Count Range: {stats['min_reflection_count']} - {stats['max_reflection_count']}
+  Mean Reflection Count: {stats['mean_reflection_count']:.2f}
+  Median Reflection Count: {stats['median_reflection_count']:.1f}
+  Unique Reflection Levels: {stats['unique_reflection_counts']}
+
+Reflection Count Distribution:
+"""
+
+        if 'reflection_distribution' in stats:
+            for refl_count, info in sorted(stats['reflection_distribution'].items()):
+                report += f"  - Reflection {refl_count}: {info['path_count']:,} paths ({info['percentage']:.1f}%)\n"
+
+        # Add analysis insights
+        report += "\nAnalysis Insights:\n"
+        if stats['reflection_distribution']:
+            los_paths = stats['reflection_distribution'].get(0, {}).get('path_count', 0)
+            total_paths = stats['total_paths']
+            los_percentage = (los_paths / total_paths * 100) if total_paths > 0 else 0
+
+            report += f"  - Line-of-Sight (0 reflections): {los_percentage:.1f}% of total paths\n"
+
+            if stats['max_reflection_count'] >= 3:
+                report += f"  - Multi-bounce paths (3+ reflections): Present up to {stats['max_reflection_count']} reflections\n"
+
+            if stats['mean_reflection_count'] > 2:
+                report += "  - High multipath environment detected\n"
+            elif stats['mean_reflection_count'] < 1:
+                report += "  - Dominated by direct and single-bounce paths\n"
+
+        report += f"\n{'='*60}\n"
+
         return report

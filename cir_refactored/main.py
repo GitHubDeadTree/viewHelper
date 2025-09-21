@@ -18,13 +18,13 @@ import time
 from pathlib import Path
 from typing import Optional, Dict, Any
 
-# Import CLI and core components  
-from .cli import CLIInterface, UserInputError
-from .config.config_manager import ConfigManager, ConfigurationError
-from .core.workflow import (
-    CIRWorkflowOrchestrator, 
-    DataQualityError, 
-    CalculationError, 
+# Import CLI and core components
+from cir_refactored.cli import CLIInterface, UserInputError
+from cir_refactored.config.config_manager import ConfigManager, ConfigurationError
+from cir_refactored.core.workflow import (
+    CIRWorkflowOrchestrator,
+    DataQualityError,
+    CalculationError,
     SystemResourceError
 )
 
@@ -137,15 +137,32 @@ class CIRCalculatorApp:
         # Override system parameters
         if args.memory_limit is not None:
             config.system.memory_limit_mb = args.memory_limit
-        
+
         if args.workers is not None:
             config.system.parallel_workers = args.workers
-        
+
         if args.cache_size is not None:
             config.system.cache_size_mb = args.cache_size
-        
+
         if args.quality_threshold is not None:
             config.system.quality_threshold = args.quality_threshold
+
+        # NEW: Apply calculation parameters
+        if hasattr(args, 'time_resolution') and args.time_resolution is not None:
+            config.system.time_resolution = args.time_resolution
+            logger.info(f"Time resolution set to {args.time_resolution*1e9:.1f} ns")
+
+        if hasattr(args, 'max_reflections') and args.max_reflections is not None:
+            config.system.max_reflection_count = args.max_reflections
+            logger.info(f"Maximum reflection count set to {args.max_reflections}")
+
+        if hasattr(args, 'disable_reflection_analysis') and args.disable_reflection_analysis:
+            config.system.enable_reflection_analysis = False
+            logger.info("Reflection count analysis disabled")
+
+        if hasattr(args, 'reflection_export_only') and args.reflection_export_only:
+            config.system.reflection_export_only = True
+            logger.info("Export mode: reflection count data only")
         
         # New: control LoS computation via CLI flag
         if hasattr(args, 'no_los') and args.no_los:
@@ -165,7 +182,8 @@ class CIRCalculatorApp:
                    f"workers={config.system.parallel_workers}, "
                    f"memory_limit={config.system.memory_limit_mb}MB, "
                    f"formats={config.export.formats}, "
-                   f"compute_los={getattr(config.system, 'compute_los', True)}")
+                   f"compute_los={getattr(config.system, 'compute_los', True)}, "
+                   f"time_resolution={getattr(config.system, 'time_resolution', 1e-10)*1e9:.1f}ns")
     
     def _validate_configuration_only(self, args) -> int:
         """Validate configuration file and exit"""
