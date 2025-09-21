@@ -242,13 +242,31 @@ class CSVExporter:
                 stats = data['reflection_stats']
 
                 if 'reflection_distribution' in stats:
-                    # Create statistics CSV
+                    # Create enhanced statistics CSV with power information
                     stats_data = []
+                    total_power_all_reflections = 0.0
+
+                    # Calculate total power from CIR data for percentage calculation
+                    for refl_count, (t_axis, cir_values) in reflection_cir_data.items():
+                        total_power_all_reflections += np.sum(cir_values)
+
                     for refl_count, info in stats['reflection_distribution'].items():
+                        # Get power for this reflection count from CIR data
+                        refl_power = 0.0
+                        if refl_count in reflection_cir_data:
+                            _, cir_values = reflection_cir_data[refl_count]
+                            refl_power = np.sum(cir_values)
+
+                        # Calculate power percentage
+                        power_percentage = (refl_power / total_power_all_reflections * 100) if total_power_all_reflections > 0 else 0.0
+
                         stats_data.append({
                             'Reflection_Count': refl_count,
                             'Path_Count': info['path_count'],
-                            'Percentage': info['percentage']
+                            'Path_Percentage': info['percentage'],
+                            'Total_Power_W': refl_power,
+                            'Power_Percentage': power_percentage,
+                            'Average_Power_Per_Path_W': refl_power / info['path_count'] if info['path_count'] > 0 else 0.0
                         })
 
                     stats_df = pd.DataFrame(stats_data)
@@ -259,7 +277,8 @@ class CSVExporter:
                         float_format='%.12e'  # Use scientific notation to preserve small values
                     )
 
-                    logger.info(f"Exported reflection statistics: {stats_file_path}")
+                    logger.info(f"Exported enhanced reflection statistics: {stats_file_path}")
+                    logger.info(f"Statistics include power data for {len(stats_data)} reflection levels")
 
             # Calculate checksum for main file
             import hashlib
