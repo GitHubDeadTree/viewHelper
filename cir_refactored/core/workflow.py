@@ -734,6 +734,8 @@ class CIRWorkflowOrchestrator:
         
         # Check if we have angle-power data
         has_angle_data = all(field in angle_data for field in ['EmissionAngle_rad', 'ReceptionAngle_rad', 'ReceivedPower'])
+        # Check if we have reflection statistics data
+        has_reflection_data = all(field in angle_data for field in ['ReflectionCount', 'received_powers'])
         # Check if we have power-delay data (independent of angle data)
         has_power_delay_data = all(field in angle_data for field in ['propagation_delays', 'received_powers'])
         
@@ -745,7 +747,7 @@ class CIRWorkflowOrchestrator:
                 'angle_power_heatmap',
                 'angle_power_scatter'
             ]
-            
+
             for plot_type in angle_plot_types:
                 try:
                     config = PlotConfig(
@@ -754,24 +756,52 @@ class CIRWorkflowOrchestrator:
                         height_inches=8,
                         save_formats=['png']
                     )
-                    
+
                     request = PlotRequest(
                         plot_type=plot_type,
                         data=angle_data,
                         config=config,
                         output_path=viz_dir / f"{name}_{plot_type}"
                     )
-                    
+
                     result = factory.create_plot(request)
-                    
+
                     if result.success:
                         plot_files[plot_type] = result.output_paths
                         logger.info(f"Generated {plot_type}: {result.primary_output}")
                     else:
                         logger.warning(f"Failed to generate {plot_type}: {result.error_message}")
-                        
+
                 except Exception as e:
                     logger.warning(f"Error generating {plot_type}: {e}")
+
+        # Generate reflection statistics plot if reflection data is available
+        if has_reflection_data:
+            try:
+                config = PlotConfig(
+                    title=f"{name} - Reflection Statistics Analysis",
+                    width_inches=16,
+                    height_inches=12,
+                    save_formats=['png', 'pdf']
+                )
+
+                request = PlotRequest(
+                    plot_type='reflection_statistics',
+                    data=angle_data,
+                    config=config,
+                    output_path=viz_dir / f"{name}_reflection_statistics"
+                )
+
+                result = factory.create_plot(request)
+
+                if result.success:
+                    plot_files['reflection_statistics'] = result.output_paths
+                    logger.info(f"Generated reflection statistics: {result.primary_output}")
+                else:
+                    logger.warning(f"Failed to generate reflection statistics: {result.error_message}")
+
+            except Exception as e:
+                logger.warning(f"Error generating reflection statistics: {e}")
 
         # Generate power-delay plot independently when available
         if has_power_delay_data:

@@ -43,14 +43,15 @@ class RelationshipPlotter(BasePlotter):
         """Get supported plot types"""
         return [
             'angle_power_3d',
-            'angle_power_heatmap', 
+            'angle_power_heatmap',
             'angle_power_contour',
             'angle_power_scatter',
             'angle_power_polar',
             'dual_angle_analysis',
             'power_distribution_by_angle',
             'angle_correlation_matrix',
-            'power_delay'
+            'power_delay',
+            'reflection_statistics'
         ]
     
     def can_handle_data(self, data: Dict[str, Any]) -> bool:
@@ -111,6 +112,8 @@ class RelationshipPlotter(BasePlotter):
                 return self._generate_correlation_matrix(sampled_data, config, output_path)
             elif plot_type == 'power_delay':
                 return self._generate_power_delay_plot(sampled_data, config, output_path)
+            elif plot_type == 'reflection_statistics':
+                return self._generate_reflection_statistics(sampled_data, config, output_path)
             else:
                 return PlotResult(
                     success=False,
@@ -1038,6 +1041,277 @@ Dynamic Range: {np.max(received_powers)/np.min(received_powers):.1e}'''
             
         except Exception as e:
             logger.error(f"Failed to generate enhanced power-delay plot: {e}")
+            return PlotResult(
+                success=False,
+                output_paths=[],
+                error_message=str(e)
+            )
+
+    def _generate_reflection_statistics(self, data: Dict[str, Any], config: PlotConfig,
+                                      output_path: Path) -> PlotResult:
+        """Generate comprehensive reflection statistics visualization"""
+        try:
+            # Extract necessary data
+            received_powers = np.asarray(data.get('received_powers', []))
+            reflection_counts = np.asarray(data.get('ReflectionCount', []))
+
+            if len(received_powers) == 0 or len(reflection_counts) == 0:
+                return PlotResult(
+                    success=False,
+                    output_paths=[],
+                    error_message="No reflection data available for statistics"
+                )
+
+            if not self.rendering_engine:
+                from ..engines.matplotlib_engine import MatplotlibEngine
+                engine = MatplotlibEngine()
+            else:
+                engine = self.rendering_engine
+
+            # Set professional style
+            plt.style.use('seaborn-v0_8-whitegrid')
+
+            # Create figure with custom layout
+            fig = plt.figure(figsize=(16, 12), dpi=config.dpi, facecolor='white')
+
+            # Define four quadrants layout
+            ax_path_count = plt.subplot2grid((3, 3), (0, 0), colspan=1, rowspan=1)
+            ax_power_pie = plt.subplot2grid((3, 3), (0, 1), colspan=1, rowspan=1)
+            ax_power_bars = plt.subplot2grid((3, 3), (1, 0), colspan=1, rowspan=1)
+            ax_cumulative = plt.subplot2grid((3, 3), (1, 1), colspan=1, rowspan=1)
+            ax_stats = plt.subplot2grid((3, 3), (0, 2), colspan=1, rowspan=2)
+            ax_detailed = plt.subplot2grid((3, 3), (2, 0), colspan=2, rowspan=1)
+
+            # Process reflection data with intelligent grouping
+            unique_reflections = np.unique(reflection_counts)
+            max_reflections = int(np.max(reflection_counts))
+
+            # Smart grouping: group 5+ reflections together
+            grouped_reflections = []
+            grouped_labels = []
+            grouped_colors = []
+
+            # Use professional color scheme
+            import matplotlib.cm as cm
+            colormap = cm.get_cmap('viridis')
+
+            # Separate LOS and NEE data
+            if 'IsNEEPath' in data:
+                try:
+                    nee_mask = (data['IsNEEPath'] == 1)
+                    los_mask = ~nee_mask
+                except Exception:
+                    los_mask = reflection_counts == 0
+                    nee_mask = reflection_counts > 0
+            else:
+                los_mask = reflection_counts == 0
+                nee_mask = reflection_counts > 0
+
+            # Calculate statistics for each reflection count
+            reflection_stats = {}
+            for refl in unique_reflections:
+                if refl <= 4:
+                    mask = reflection_counts == refl
+                    grouped_reflections.append(refl)
+                    if refl == 0:
+                        grouped_labels.append('LoS (0 ref)')
+                    else:
+                        grouped_labels.append(f'{int(refl)} NEE')
+                    reflection_stats[refl] = {
+                        'count': np.sum(mask),
+                        'power': np.sum(received_powers[mask]),
+                        'avg_power': np.mean(received_powers[mask]) if np.sum(mask) > 0 else 0
+                    }
+                else:
+                    # Group 5+ reflections
+                    if '5+' not in reflection_stats:
+                        reflection_stats['5+'] = {'count': 0, 'power': 0, 'avg_power': 0}
+                    mask = reflection_counts == refl
+                    reflection_stats['5+']['count'] += np.sum(mask)
+                    reflection_stats['5+']['power'] += np.sum(received_powers[mask])
+
+            # Handle 5+ group
+            if '5+' in reflection_stats and reflection_stats['5+']['count'] > 0:
+                reflection_stats['5+']['avg_power'] = reflection_stats['5+']['power'] / reflection_stats['5+']['count']
+                grouped_reflections.append('5+')
+                grouped_labels.append('5+ NEE')
+
+            # Generate colors for each group
+            n_groups = len(grouped_reflections)
+            for i in range(n_groups):
+                if grouped_reflections[i] == 0:
+                    grouped_colors.append('#FF6B6B')  # Red for LoS
+                elif grouped_reflections[i] == '5+':
+                    grouped_colors.append('#4ECDC4')  # Teal for 5+
+                else:
+                    # Gradient for NEE
+                    normalized = (i-1) / max(n_groups-2, 1) if n_groups > 2 else 0
+                    grouped_colors.append(colormap(normalized))
+
+            # Plot 1: Path count distribution (bar chart)
+            counts = [reflection_stats[refl]['count'] for refl in grouped_reflections]
+            bars1 = ax_path_count.bar(grouped_labels, counts, color=grouped_colors, alpha=0.8, edgecolor='white', linewidth=1)
+            ax_path_count.set_title('Path Count Distribution', fontsize=14, fontweight='bold', pad=15)
+            ax_path_count.set_ylabel('Number of Paths', fontsize=12)
+            ax_path_count.tick_params(axis='x', rotation=45)
+
+            # Add value labels on bars
+            for bar, count in zip(bars1, counts):
+                height = bar.get_height()
+                ax_path_count.text(bar.get_x() + bar.get_width()/2., height,
+                                  f'{count:,}', ha='center', va='bottom', fontsize=10, fontweight='bold')
+
+            # Plot 2: Power contribution pie chart
+            powers = [reflection_stats[refl]['power'] for refl in grouped_reflections]
+            total_power = sum(powers)
+            percentages = [p/total_power*100 for p in powers]
+
+            wedges, texts, autotexts = ax_power_pie.pie(powers, labels=grouped_labels, colors=grouped_colors,
+                                                       autopct='%1.1f%%', startangle=90, textprops={'fontsize': 10})
+            ax_power_pie.set_title('Power Contribution', fontsize=14, fontweight='bold', pad=15)
+
+            # Enhance pie chart text
+            for autotext in autotexts:
+                autotext.set_color('white')
+                autotext.set_fontweight('bold')
+
+            # Plot 3: Power contribution bars
+            bars3 = ax_power_bars.bar(grouped_labels, powers, color=grouped_colors, alpha=0.8, edgecolor='white', linewidth=1)
+            ax_power_bars.set_title('Power Contribution (Linear)', fontsize=14, fontweight='bold', pad=15)
+            ax_power_bars.set_ylabel('Total Power (W)', fontsize=12)
+            ax_power_bars.set_yscale('log')
+            ax_power_bars.tick_params(axis='x', rotation=45)
+
+            # Add value labels on bars
+            for bar, power in zip(bars3, powers):
+                height = bar.get_height()
+                ax_power_bars.text(bar.get_x() + bar.get_width()/2., height,
+                                  f'{power:.2e}', ha='center', va='bottom', fontsize=9, rotation=90)
+
+            # Plot 4: Cumulative power contribution
+            cumulative_powers = np.cumsum(powers)
+            cumulative_percentages = cumulative_powers / total_power * 100
+
+            ax_cumulative.plot(grouped_labels, cumulative_percentages, marker='o', linewidth=3,
+                              markersize=8, color='#2E86AB', markerfacecolor='white', markeredgewidth=2)
+            ax_cumulative.set_title('Cumulative Power Contribution', fontsize=14, fontweight='bold', pad=15)
+            ax_cumulative.set_ylabel('Cumulative Power (%)', fontsize=12)
+            ax_cumulative.set_ylim(0, 100)
+            ax_cumulative.tick_params(axis='x', rotation=45)
+            ax_cumulative.grid(True, alpha=0.3, linestyle='--')
+
+            # Add value labels on points
+            for i, (label, pct) in enumerate(zip(grouped_labels, cumulative_percentages)):
+                ax_cumulative.text(i, pct + 2, f'{pct:.1f}%', ha='center', va='bottom',
+                                  fontsize=10, fontweight='bold')
+
+            # Plot 5: Statistics table
+            ax_stats.axis('off')
+
+            # Calculate LOS vs NEE statistics
+            los_power = np.sum(received_powers[los_mask]) if np.any(los_mask) else 0
+            nee_power = np.sum(received_powers[nee_mask]) if np.any(nee_mask) else 0
+            los_percentage = (los_power / total_power * 100) if total_power > 0 else 0
+            nee_percentage = (nee_power / total_power * 100) if total_power > 0 else 0
+
+            stats_text = f'''REFLECTION STATISTICS SUMMARY
+
+OVERVIEW:
+Total Paths: {len(received_powers):,}
+Total Power: {total_power:.2e} W
+Max Reflections: {max_reflections}
+
+LOS vs NEE ANALYSIS:
+LoS Paths: {np.sum(los_mask):,} ({np.sum(los_mask)/len(received_powers)*100:.1f}%)
+NEE Paths: {np.sum(nee_mask):,} ({np.sum(nee_mask)/len(received_powers)*100:.1f}%)
+
+LoS Power: {los_power:.2e} W ({los_percentage:.1f}%)
+NEE Power: {nee_power:.2e} W ({nee_percentage:.1f}%)
+
+DETAILED BREAKDOWN:'''
+
+            for refl in grouped_reflections:
+                stats = reflection_stats[refl]
+                power_pct = stats['power'] / total_power * 100
+                path_pct = stats['count'] / len(received_powers) * 100
+                stats_text += f'''
+{grouped_labels[grouped_reflections.index(refl)]}:
+  Paths: {stats['count']:,} ({path_pct:.1f}%)
+  Power: {stats['power']:.2e} W ({power_pct:.1f}%)
+  Avg Power: {stats['avg_power']:.2e} W'''
+
+            ax_stats.text(0.05, 0.95, stats_text, transform=ax_stats.transAxes,
+                         fontsize=10, verticalalignment='top', fontfamily='monospace',
+                         bbox=dict(boxstyle="round,pad=1.0", facecolor='lightblue',
+                                 alpha=0.1, edgecolor='navy', linewidth=1))
+
+            # Plot 6: Detailed comparison table
+            ax_detailed.axis('off')
+
+            # Create comparison table
+            table_data = []
+            headers = ['Reflection Type', 'Path Count', 'Path %', 'Total Power (W)', 'Power %', 'Avg Power (W)']
+
+            for i, refl in enumerate(grouped_reflections):
+                stats = reflection_stats[refl]
+                power_pct = stats['power'] / total_power * 100
+                path_pct = stats['count'] / len(received_powers) * 100
+
+                table_data.append([
+                    grouped_labels[i],
+                    f"{stats['count']:,}",
+                    f"{path_pct:.1f}%",
+                    f"{stats['power']:.2e}",
+                    f"{power_pct:.1f}%",
+                    f"{stats['avg_power']:.2e}"
+                ])
+
+            # Create table
+            table = ax_detailed.table(cellText=table_data, colLabels=headers, loc='center',
+                                     cellLoc='center', colWidths=[0.2, 0.15, 0.1, 0.2, 0.1, 0.2])
+            table.auto_set_font_size(False)
+            table.set_fontsize(10)
+            table.scale(1, 2)
+
+            # Style the table
+            for i in range(len(headers)):
+                table[(0, i)].set_facecolor('#4472C4')
+                table[(0, i)].set_text_props(weight='bold', color='white')
+
+            for i in range(1, len(table_data) + 1):
+                for j in range(len(headers)):
+                    if i % 2 == 0:
+                        table[(i, j)].set_facecolor('#F2F2F2')
+                    table[(i, j)].set_text_props(fontsize=9)
+
+            ax_detailed.set_title('Detailed Statistics Table', fontsize=14, fontweight='bold', pad=20)
+
+            # Apply professional styling to all axes
+            for ax in [ax_path_count, ax_power_pie, ax_power_bars, ax_cumulative]:
+                ax.spines['top'].set_visible(False)
+                ax.spines['right'].set_visible(False)
+                if ax != ax_power_pie:
+                    ax.grid(True, alpha=0.3, linestyle='-', linewidth=0.5)
+                    ax.set_facecolor('#FAFAFA')
+
+            # Add main title
+            fig.suptitle('VLC Channel Reflection Statistics Analysis',
+                        fontsize=18, fontweight='bold', y=0.95)
+
+            plt.tight_layout(rect=[0, 0, 1, 0.92])
+
+            # Save plot
+            saved_paths = engine.save_figure(fig, output_path, config.save_formats)
+            engine.cleanup(fig)
+
+            return PlotResult(
+                success=True,
+                output_paths=saved_paths,
+                data_points=len(received_powers)
+            )
+
+        except Exception as e:
+            logger.error(f"Failed to generate reflection statistics plot: {e}")
             return PlotResult(
                 success=False,
                 output_paths=[],
