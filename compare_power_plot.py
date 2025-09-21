@@ -17,7 +17,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from pathlib import Path
 
-SIM_CSV = 'BatchPowerAnalysis/power_results_20250920_105004.csv'
+SIM_CSV = 'BatchPowerAnalysis/power_results_20250920_160819.csv'
 MEAS_XLSX = 'BatchPowerAnalysis/9.18实验结果.xlsx'
 OUTPUT_PNG = 'zReadme/图片/对比效果图.png'
 

@@ -118,16 +118,30 @@ class NEEScalingOptimizer:
             try:
                 los_df = pd.read_csv(self.override_los_file)
                 if 'PD_Index' in los_df.columns and 'LOS_Power_W' in los_df.columns:
-                    sim_processed = sim_processed.merge(
-                        los_df[['PD_Index', 'LOS_Power_W']].rename(columns={'LOS_Power_W': 'LOS_Power_W_override'}),
-                        on='PD_Index', how='left'
-                    )
+                    # Build group and standardized angles for both sim and los sources
+                    sim_processed['Group'] = ((sim_processed['PD_Index'].astype(int) - 1) // 8).astype(int)
+                    # LOS source: if angle provided, standardize; else assume 0° start per group, 45° step
+                    if 'Azimuth_Angle_deg' in los_df.columns:
+                        src_angles = ((los_df['Azimuth_Angle_deg'].astype(float) + 360) % 360)
+                        los_df['SrcAngle'] = (np.round(src_angles / 45.0) * 45.0) % 360.0
+                    else:
+                        los_df['SrcAngle'] = ((los_df['PD_Index'].astype(int) - 1) % 8) * 45.0
+                    los_df['Group'] = ((los_df['PD_Index'].astype(int) - 1) // 8).astype(int)
+
+                    # Prepare right side for merge: per (Group, Angle) LOS override
+                    right = los_df[['Group', 'SrcAngle', 'LOS_Power_W']].copy()
+                    right = right.rename(columns={'SrcAngle': 'Angle_deg', 'LOS_Power_W': 'LOS_Power_W_override'})
+
+                    # Merge on (Group, Angle)
+                    sim_processed = sim_processed.merge(right, on=['Group', 'Angle_deg'], how='left')
+
                     # Replace LOS where override present
                     sim_processed['LOS_Power_W'] = sim_processed['LOS_Power_W_override'].fillna(sim_processed['LOS_Power_W'])
-                    sim_processed.drop(columns=['LOS_Power_W_override'], inplace=True)
+                    sim_processed.drop(columns=['LOS_Power_W_override', 'Group'], inplace=True)
+
                     # Recompute Total as LOS + NEE
                     sim_processed['Total_Power_W'] = sim_processed['LOS_Power_W'] + sim_processed['NEE_Power_W']
-                    logger.info("Applied LOS override from external file and recomputed Total_Power_W")
+                    logger.info("Applied LOS override (group-angle remap) and recomputed Total_Power_W")
                 else:
                     logger.warning("Override LOS file missing required columns 'PD_Index' and 'LOS_Power_W'. Skipping override.")
             except Exception as e:

@@ -322,17 +322,19 @@ class NEEDataLoader:
 class HybridPowerCalculator:
     """Hybrid calculator combining LoS and NEE calculations with simplified implementation"""
 
-    def __init__(self, config_path: str, nee_scaling_factor: float = 0.064775):
+    def __init__(self, config_path: str, nee_scaling_factor: float = 0.064775, override_los_map: Optional[Dict[int, float]] = None):
         """Initialize with system configuration and NEE scaling factor
 
         Args:
             config_path: Path to configuration file
             nee_scaling_factor: Scaling factor for NEE power (default: 0.064775 from optimization)
+            override_los_map: Optional map of PD_Index -> LOS power to override internal LOS calculations
         """
         with open(config_path, 'r') as f:
             self.config = json.load(f)
 
         self.nee_scaling_factor = nee_scaling_factor
+        self.override_los_map: Dict[int, float] = override_los_map or {}
         logger.info(f"NEE scaling factor set to: {self.nee_scaling_factor:.6f}")
         self._setup_led_configurations()
 
@@ -428,7 +430,10 @@ class HybridPowerCalculator:
     def calculate_hybrid_power(self, pd_position: PDPosition, nee_data: NEEData) -> PowerResult:
         """Calculate combined LoS + NEE power with validation and NEE scaling"""
         try:
-            los_power = self.calculate_los_power(pd_position)
+            # Use override LOS power if provided; otherwise compute
+            los_power = self.override_los_map.get(pd_position.index)
+            if los_power is None:
+                los_power = self.calculate_los_power(pd_position)
             # Apply NEE scaling factor
             nee_power_original = nee_data.total_power
             nee_power = nee_power_original * self.nee_scaling_factor
@@ -682,7 +687,7 @@ class PowerVisualization:
 class BatchPDAnalyzer:
     """Main batch analyzer class"""
 
-    def __init__(self, nee_data_dir: str, position_file: str, config_file: str, nee_scaling_factor: float = 0.064775):
+    def __init__(self, nee_data_dir: str, position_file: str, config_file: str, nee_scaling_factor: float = 0.064775, override_los_file: Optional[str] = None):
         """Initialize batch analyzer with NEE scaling factor
 
         Args:
@@ -690,6 +695,7 @@ class BatchPDAnalyzer:
             position_file: Path to position file
             config_file: Path to configuration file
             nee_scaling_factor: NEE scaling factor (default: 0.064775 from optimization)
+            override_los_file: Optional CSV file providing LOS overrides with columns PD_Index, LOS_Power_W
         """
         self.nee_data_dir = Path(nee_data_dir)
         self.position_file = position_file
@@ -704,7 +710,59 @@ class BatchPDAnalyzer:
 
         # Initialize components
         self.positions = PositionParser.load_positions(position_file)
-        self.calculator = HybridPowerCalculator(config_file, nee_scaling_factor)
+        override_map: Dict[int, float] = {}
+        if override_los_file and Path(override_los_file).exists():
+            try:
+                df_override = pd.read_csv(override_los_file)
+                if 'PD_Index' in df_override.columns and 'LOS_Power_W' in df_override.columns:
+                    # Normalize angles in source file; if missing, assume 0° start then 45° step
+                    if 'Azimuth_Angle_deg' in df_override.columns:
+                        src_angles = ((df_override['Azimuth_Angle_deg'].astype(float) + 360) % 360)
+                    else:
+                        # Build default angle series aligned with PD_Index groups of 8
+                        src_angles = df_override['PD_Index'].astype(int).apply(lambda k: ((k - 1) % 8) * 45.0)
+                    df_src = df_override.copy()
+                    df_src['StdAngle'] = (np.round(src_angles / 45.0) * 45.0) % 360.0
+
+                    # Expected angle order per receiver in this analyzer
+                    expected_angles = np.array([180.0, 225.0, 270.0, 315.0, 0.0, 45.0, 90.0, 135.0])
+
+                    # Remap per receiver group to expected PD order
+                    tmp_map: Dict[int, float] = {}
+                    for _, row in df_src.iterrows():
+                        pd_idx = int(row['PD_Index'])
+                        group_id = (pd_idx - 1) // 8  # 0-based receiver index
+                        # Within group, store by standardized angle
+                        # Create per-group dict
+                        if f'_g{group_id}' not in tmp_map:
+                            tmp_map[f'_g{group_id}'] = {}
+                        tmp_map[f'_g{group_id}'][float(row['StdAngle'])] = float(row['LOS_Power_W'])
+
+                    # Build final PD_Index -> LOS mapping in expected order
+                    final_map: Dict[int, float] = {}
+                    for group_id in range(len(self.positions) // 8):
+                        angle_to_los = tmp_map.get(f'_g{group_id}', {})
+                        start_pd = group_id * 8 + 1
+                        for offset, ang in enumerate(expected_angles):
+                            pd_idx = start_pd + offset
+                            if ang in angle_to_los:
+                                final_map[pd_idx] = angle_to_los[ang]
+                            else:
+                                # Fallback: if missing exact angle, try closest standard angle
+                                if angle_to_los:
+                                    keys = np.array(list(angle_to_los.keys()))
+                                    diffs = np.abs(keys - ang)
+                                    diffs = np.minimum(diffs, 360.0 - diffs)
+                                    nearest = keys[int(np.argmin(diffs))]
+                                    final_map[pd_idx] = angle_to_los[float(nearest)]
+                    override_map = final_map
+                    logger.info(f"Loaded LOS overrides for {len(override_map)} PDs from {override_los_file} (remapped to expected angle order)")
+                else:
+                    logger.warning(f"LOS override file {override_los_file} missing required columns; ignoring.")
+            except Exception as e:
+                logger.warning(f"Failed to load LOS override file {override_los_file}: {e}")
+
+        self.calculator = HybridPowerCalculator(config_file, nee_scaling_factor, override_map)
 
         logger.info(f"Initialized batch analyzer with NEE scaling factor: {nee_scaling_factor:.6f}")
         logger.info(f"Total positions loaded: {len(self.positions)}")
@@ -922,13 +980,14 @@ def main():
     nee_data_dir = "BatchExport_20250917_204044"
     position_file = "power_Rotation.txt"
     config_file = "cir_config_classroom.json"
+    los_override_file = "师兄的LOS/los_power_results.csv"
 
     # NEE scaling factor from optimization (0.064775)
     nee_scaling_factor = 0.064775
 
     try:
         # Create and run analyzer with NEE scaling
-        analyzer = BatchPDAnalyzer(nee_data_dir, position_file, config_file, nee_scaling_factor)
+        analyzer = BatchPDAnalyzer(nee_data_dir, position_file, config_file, nee_scaling_factor, los_override_file)
         results, main_plot, summary_plot, csv_file = analyzer.run_analysis()
 
         print(f"\nNEE Scaling Factor Applied: {nee_scaling_factor:.6f}")
