@@ -30,7 +30,6 @@ from cir_refactored.core.performance_optimizer import PerformanceOptimizer
 from cir_refactored.persistence.data_store import DataStore, CIRResultData, StorageConfig
 from cir_refactored.persistence.cache_manager import CacheManager
 from cir_refactored.persistence.export_service import ExportService
-from cir_refactored.visualization.plot_generator import IndependentVisualizationEngine
 from cir_refactored.visualization import create_visualization_suite, PlotConfig, PlotRequest
 from cir_refactored.config.config_manager import ConfigManager, CIRConfiguration
 from cir_refactored.analysis import create_vlc_statistics_analyzer
@@ -160,9 +159,6 @@ class CIRWorkflowOrchestrator:
             
             # Export and visualization
             self.export_service = ExportService(self.output_base_dir / "exports")
-            self.visualization_engine = IndependentVisualizationEngine(
-                output_dir=self.output_base_dir / "visualizations"
-            )
             
         except Exception as e:
             raise SystemResourceError(f"Failed to initialize workflow components: {e}")
@@ -712,15 +708,7 @@ class CIRWorkflowOrchestrator:
                 logger.info(f"Generated {len(new_plot_files)} new visualization types")
             except Exception as e:
                 logger.warning(f"New visualization system failed: {e}")
-            
-            # Fallback to legacy visualization system
-            try:
-                legacy_plot_files = self.visualization_engine.generate_complete_analysis(viz_data, name)
-                plot_files.update(legacy_plot_files)
-                logger.info(f"Generated {len(legacy_plot_files)} legacy visualization types")
-            except Exception as e:
-                logger.warning(f"Legacy visualization generation failed: {e}")
-            
+
             return plot_files
             
         except Exception as e:
