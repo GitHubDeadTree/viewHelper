@@ -183,14 +183,21 @@ class VectorizedPathEngine:
         import time
         start_time = time.time()
         
-        # Check if new unbiased normalization fields are available
+        # Preferred unbiased joint fields (area-domain)
+        has_joint_linear = all(field in path_data.columns for field in ['JointPdfA', 'GeomProduct'])
+        has_joint_log = all(field in path_data.columns for field in ['LogJointPdfA', 'LogGeomProduct'])
+
+        # New-format radiance+pdf fallback
         required_new_fields = ['PrimaryRayPdfW', 'Radiance_R', 'Radiance_G', 'Radiance_B']
         has_new_fields = all(field in path_data.columns for field in required_new_fields)
         
         # Check if static parameters are available
         has_static_params = hasattr(params, 'static_params') and params.static_params is not None
         
-        if has_new_fields and has_static_params:
+        if (has_joint_linear or has_joint_log) and has_static_params:
+            logger.info("Using unbiased joint estimator with area-domain joint PDF and geometric product")
+            received_powers = self.calculate_unbiased_powers_joint(path_data, params.static_params)
+        elif has_new_fields and has_static_params:
             # Use complete unbiased calculation (PREFERRED)
             logger.info("Using complete unbiased normalization with exact PDF and radiance")
             received_powers = self.calculate_unbiased_powers_complete(
@@ -224,6 +231,75 @@ class VectorizedPathEngine:
                    f"total: {total_power:.2e} W")
         
         return received_powers
+
+    def calculate_unbiased_powers_joint(self, path_data: pd.DataFrame, static_params: Dict[str, float]) -> np.ndarray:
+        """
+        Unbiased power calculation using joint area-domain PDF and geometric product (preferred).
+
+        Implements contribution per path:
+            contrib = (M * LED_term * ReflectanceProduct * GeomProduct) / JointPdfA
+
+        Where:
+            M = A * T_s * g * chi_FOV (optional PD cosine can be applied by config upstream)
+            LED_term = ((m+1)/(2*pi)) * P_LED * cos(emission)^m
+
+        Returns an array of per-path contributions (W), suitable for CIR binning.
+        """
+        if len(path_data) == 0:
+            return np.array([])
+
+        # Static parameters
+        A = static_params.get('A_receiver_area_m2', 1e-4)
+        T_s = static_params.get('T_s_optical_filter_gain', 1.0)
+        g = static_params.get('g_optical_concentration', 1.0)
+        m = static_params.get('m_led_lambertian_order', 1.0)
+        fov = static_params.get('FOV_receiver_rad', np.pi)
+        led_power = static_params.get('total_led_power', static_params.get('led_power_W', 1.0))
+
+        # Required columns
+        emission_angles = path_data['EmissionAngle_rad'].astype(np.float64).values
+        reception_angles = path_data['ReceptionAngle_rad'].astype(np.float64).values if 'ReceptionAngle_rad' in path_data.columns else np.zeros(len(path_data))
+        reflectance = path_data['ReflectanceProduct'].astype(np.float64).values if 'ReflectanceProduct' in path_data.columns else np.ones(len(path_data))
+
+        # Prefer linear fields; else use log and exp safely
+        if 'JointPdfA' in path_data.columns:
+            joint_pdf = path_data['JointPdfA'].astype(np.float64).values
+        elif 'LogJointPdfA' in path_data.columns:
+            with np.errstate(over='ignore'):
+                joint_pdf = np.exp(path_data['LogJointPdfA'].astype(np.float64).values)
+        else:
+            logger.warning("JointPdfA/LogJointPdfA not found; returning zeros")
+            return np.zeros(len(path_data))
+
+        if 'GeomProduct' in path_data.columns:
+            geom_prod = path_data['GeomProduct'].astype(np.float64).values
+        elif 'LogGeomProduct' in path_data.columns:
+            with np.errstate(over='ignore'):
+                geom_prod = np.exp(path_data['LogGeomProduct'].astype(np.float64).values)
+        else:
+            logger.warning("GeomProduct/LogGeomProduct not found; returning zeros")
+            return np.zeros(len(path_data))
+
+        # Guards
+        eps = 1e-15
+        joint_pdf = np.maximum(joint_pdf, eps)
+        geom_prod = np.maximum(geom_prod, 0.0)
+        reflectance = np.clip(reflectance, 0.0, 1.0)
+
+        # LED term
+        cos_e = np.clip(np.cos(emission_angles), 0.0, 1.0)
+        led_term = ((m + 1.0) / (2.0 * np.pi)) * float(led_power) * np.power(cos_e, m)
+
+        # Measurement function M with FOV mask
+        in_fov = (reception_angles <= float(fov)).astype(np.float64)
+        M = float(A) * float(T_s) * float(g) * in_fov
+
+        # Contribution per path
+        contrib = (M * led_term * reflectance * geom_prod) / joint_pdf
+
+        # Clean invalid
+        contrib = np.where(np.isfinite(contrib), contrib, 0.0)
+        return contrib
 
     def _calculate_powers_legacy(self, path_data: pd.DataFrame, params: ChannelParameters) -> np.ndarray:
         """
@@ -436,6 +512,12 @@ class VectorizedPathEngine:
                 weights=refl_powers[valid_mask],
                 minlength=num_bins
             )
+
+            # Apply 1/N_k averaging for NLoS reflection counts (k > 0)
+            if refl_count > 0:
+                n_k = np.sum(refl_mask)
+                if n_k > 0:
+                    cir_discrete = cir_discrete / float(n_k)
 
             cir_results[refl_count] = (global_time_axis, cir_discrete)
 

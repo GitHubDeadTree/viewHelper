@@ -83,12 +83,17 @@ class DataProcessor:
             'ReflectanceProduct': lambda x: np.isfinite(x) & (x > 0) & (x <= 1),
             'ReflectionCount': lambda x: np.isfinite(x) & (x >= 0) & (x == x.astype(int)),
             'OriginalEmittedPower_W': lambda x: np.isfinite(x) & (x > 0),  # Deprecated but kept for compatibility
-            # NEW: Unbiased normalization fields
-            'PrimaryRayPdfW': lambda x: np.isfinite(x) & (x > 0),        # Direction PDF must be positive
-            'Radiance_R': lambda x: np.isfinite(x) & (x >= 0),           # RGB radiance components
+            # NEW: Unbiased fields (preferred)
+            'JointPdfA': lambda x: np.isfinite(x) & (x > 0),             # area-domain joint PDF (linear)
+            'LogJointPdfA': lambda x: np.isfinite(x),                    # log(area-domain joint PDF)
+            'GeomProduct': lambda x: np.isfinite(x) & (x > 0),           # geometric product (linear)
+            'LogGeomProduct': lambda x: np.isfinite(x),                  # log(geometric product)
+            # Legacy/new-format compatibility fields (fallback only)
+            'PrimaryRayPdfW': lambda x: np.isfinite(x) & (x > 0),        # direction PDF (omega-domain)
+            'Radiance_R': lambda x: np.isfinite(x) & (x >= 0),
             'Radiance_G': lambda x: np.isfinite(x) & (x >= 0),
             'Radiance_B': lambda x: np.isfinite(x) & (x >= 0),
-            'Radiance_A': lambda x: np.isfinite(x) & (x >= 0),           # Alpha channel (optional)
+            'Radiance_A': lambda x: np.isfinite(x) & (x >= 0),
         }
         
         # Performance tracking
@@ -302,7 +307,13 @@ class DataProcessor:
             'missing_fields': []
         }
         
-        # Check for new format fields (complete unbiased normalization)
+        # Preferred unbiased fields (area-domain, robust)
+        preferred_fields = ['JointPdfA', 'GeomProduct']
+        preferred_log_fields = ['LogJointPdfA', 'LogGeomProduct']
+        present_preferred = [f for f in preferred_fields if f in path_data.columns]
+        present_preferred_log = [f for f in preferred_log_fields if f in path_data.columns]
+
+        # New-format radiance/pdf pair (fallback)
         new_fields = ['PrimaryRayPdfW', 'Radiance_R', 'Radiance_G', 'Radiance_B']
         present_new_fields = [field for field in new_fields if field in path_data.columns]
         missing_new_fields = [field for field in new_fields if field not in path_data.columns]
@@ -312,6 +323,8 @@ class DataProcessor:
         present_legacy_fields = [field for field in legacy_fields if field in path_data.columns]
         
         # Determine compatibility status
+        has_preferred_linear = len(present_preferred) == len(preferred_fields)
+        has_preferred_log = len(present_preferred_log) == len(preferred_log_fields)
         has_complete_new = len(missing_new_fields) == 0
         has_partial_new = len(present_new_fields) > 0 and len(missing_new_fields) > 0
         has_legacy = len(present_legacy_fields) > 0
@@ -320,11 +333,16 @@ class DataProcessor:
         compatibility['has_partial_new'] = has_partial_new
         compatibility['has_legacy_format'] = has_legacy
         compatibility['missing_fields'] = missing_new_fields
+        compatibility['has_preferred_linear'] = has_preferred_linear
+        compatibility['has_preferred_log'] = has_preferred_log
         
         # Determine recommended approach
-        if has_complete_new:
-            compatibility['recommended_approach'] = 'unbiased_complete'
-            logger.info("Complete new format detected: using full unbiased normalization")
+        if has_preferred_linear or has_preferred_log:
+            compatibility['recommended_approach'] = 'unbiased_joint'
+            logger.info("Preferred joint fields detected (area-domain). Using unbiased joint estimator")
+        elif has_complete_new:
+            compatibility['recommended_approach'] = 'unbiased_radiance_pdf_fallback'
+            logger.info("Radiance+PrimaryRayPdfW detected: using fallback unbiased estimator")
         elif has_partial_new:
             compatibility['recommended_approach'] = 'hybrid_fallback'
             logger.warning(f"Partial new format detected. Missing fields: {missing_new_fields}")
@@ -362,6 +380,23 @@ class DataProcessor:
         
         # Filter to valid rows only
         valid_chunk = chunk[valid_mask].copy() if valid_mask.any() else pd.DataFrame()
+
+        # Preferred field aliasing (JSONL/旧导出兼容)
+        if len(valid_chunk) > 0:
+            # samplingPdfW (log) -> LogJointPdfA
+            if 'samplingPdfW' in valid_chunk.columns and 'LogJointPdfA' not in valid_chunk.columns:
+                valid_chunk['LogJointPdfA'] = valid_chunk['samplingPdfW']
+            # radianceRGBA_a (log) -> LogGeomProduct
+            if 'radianceRGBA_a' in valid_chunk.columns and 'LogGeomProduct' not in valid_chunk.columns:
+                valid_chunk['LogGeomProduct'] = valid_chunk['radianceRGBA_a']
+
+            # If linear preferred fields absent but log fields present, generate linear helpers
+            if 'JointPdfA' not in valid_chunk.columns and 'LogJointPdfA' in valid_chunk.columns:
+                with np.errstate(over='ignore'):
+                    valid_chunk['JointPdfA'] = np.exp(valid_chunk['LogJointPdfA'].astype(np.float64))
+            if 'GeomProduct' not in valid_chunk.columns and 'LogGeomProduct' in valid_chunk.columns:
+                with np.errstate(over='ignore'):
+                    valid_chunk['GeomProduct'] = np.exp(valid_chunk['LogGeomProduct'].astype(np.float64))
         
         return valid_chunk, validation_issues
     

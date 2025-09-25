@@ -80,10 +80,16 @@ class AnalysisOutput:
     
     @property
     def success(self) -> bool:
-        """Check if analysis completed successfully"""
+        """Check if analysis completed successfully using configured quality threshold"""
+        try:
+            threshold = self.configuration_used.system.quality_threshold
+        except Exception:
+            threshold = 95.0  # fallback to strict default
+
+        meets_quality = (self.data_quality.quality_percentage >= threshold)
         return (self.result_id is not None and 
                 self.cir_results is not None and
-                self.data_quality.is_high_quality)
+                meets_quality)
 
 class CIRWorkflowOrchestrator:
     """
@@ -126,7 +132,7 @@ class CIRWorkflowOrchestrator:
         try:
             # Data processing
             self.data_processor = DataProcessor(
-                chunk_size=10000,
+                chunk_size=getattr(self.config.system, 'chunk_size', 10000),
                 max_workers=self.config.system.parallel_workers
             )
             
@@ -321,19 +327,30 @@ class CIRWorkflowOrchestrator:
     
     def _check_system_resources(self, input_csv: Path):
         """Check if system has sufficient resources"""
+        # Configurable safety factors
+        safety_ratio = getattr(self.config.system, 'memory_safety_ratio', 0.8)
+        estimate_factor = getattr(self.config.system, 'memory_estimate_factor', 3.0)
+        allow_overcommit = getattr(self.config.system, 'allow_memory_overcommit', False)
+
         # Estimate memory requirements
         file_size_mb = input_csv.stat().st_size / 1024**2
-        estimated_memory_mb = file_size_mb * 3  # Rough estimation factor
+        estimated_memory_mb = file_size_mb * float(estimate_factor)
         
         # Check available memory
         available_memory_mb = psutil.virtual_memory().available / 1024**2
         memory_limit_mb = self.config.system.memory_limit_mb
         
-        if estimated_memory_mb > min(available_memory_mb * 0.8, memory_limit_mb):
-            raise SystemResourceError(
+        threshold_mb = min(available_memory_mb * float(safety_ratio), memory_limit_mb)
+        if estimated_memory_mb > threshold_mb:
+            msg = (
                 f"Insufficient memory: need ~{estimated_memory_mb:.0f}MB, "
-                f"available {available_memory_mb:.0f}MB, limit {memory_limit_mb:.0f}MB"
+                f"available {available_memory_mb:.0f}MB, limit {memory_limit_mb:.0f}MB, "
+                f"threshold {threshold_mb:.0f}MB (safety_ratio={safety_ratio}, factor={estimate_factor})"
             )
+            if allow_overcommit:
+                logger.warning(msg + ", proceeding due to allow_memory_overcommit=true")
+            else:
+                raise SystemResourceError(msg)
         
         # Check disk space
         disk_usage = psutil.disk_usage(str(self.output_base_dir))
@@ -345,20 +362,20 @@ class CIRWorkflowOrchestrator:
         logger.info(f"Resource check passed: {available_memory_mb:.0f}MB RAM, {available_disk_gb:.1f}GB disk")
     
     def _validate_data_quality(self, quality: DataQuality):
-        """Strictly validate data quality"""
+        """Strictly validate data quality using configured threshold only"""
         threshold = self.config.system.quality_threshold
-        
-        if not quality.is_high_quality or quality.quality_percentage < threshold:
+
+        if quality.quality_percentage < threshold:
             error_details = []
             for issue, count in quality.validation_issues.items():
                 error_details.append(f"{issue}: {count} paths")
-            
+
             raise DataQualityError(
                 f"Data quality {quality.quality_percentage:.1f}% below threshold {threshold}%. "
                 f"Issues found: {'; '.join(error_details)}"
             )
-        
-        logger.info(f"Data quality validation passed: {quality.quality_percentage:.1f}%")
+
+        logger.info(f"Data quality validation passed: {quality.quality_percentage:.1f}% (threshold {threshold}%)")
     
     def _execute_calculations(self, data: pd.DataFrame, analysis_name: str, 
                             input_csv: Path) -> CIRResultData:
@@ -539,9 +556,33 @@ class CIRWorkflowOrchestrator:
             cir_discrete = np.zeros(len(time_axis))
             delay_indices = np.round(combined_delays / time_resolution).astype(int)
             delay_indices = np.clip(delay_indices, 0, len(cir_discrete) - 1)
-            
+
+            # Separate LoS and NLoS for correct normalization
+            nlos_count = len(nlos_result.received_powers)
             for i, power in enumerate(combined_powers):
-                cir_discrete[delay_indices[i]] += power
+                idx = delay_indices[i]
+                # If this index corresponds to NLoS portion, later average by N
+                cir_discrete[idx] += power
+
+            # Apply 1/N averaging to the NLoS portion only
+            if nlos_count > 0:
+                # Build a mask for NLoS entries in combined arrays
+                nlos_mask = np.zeros_like(combined_powers, dtype=bool)
+                if len(los_result.received_powers) > 0:
+                    nlos_mask[len(los_result.received_powers):] = True
+                else:
+                    nlos_mask[:] = True
+
+                # Subtract NLoS contributions then add averaged ones
+                cir_raw = np.zeros(len(time_axis))
+                # Re-accumulate averaging precisely
+                for i, power in enumerate(combined_powers):
+                    idx = delay_indices[i]
+                    if nlos_mask[i]:
+                        cir_raw[idx] += power / float(nlos_count)
+                    else:
+                        cir_raw[idx] += power  # LoS direct addition
+                cir_discrete = cir_raw
         else:
             time_axis = np.array([0.0])
             cir_discrete = np.array([0.0])
