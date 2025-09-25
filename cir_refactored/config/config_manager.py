@@ -235,6 +235,15 @@ class SystemConfiguration:
     refractive_index: float = 1.0
     light_speed: float = 3e8
     compute_los: bool = True
+    # New optional parameters with safe defaults
+    chunk_size: int = 10000
+    memory_safety_ratio: float = 0.8
+    memory_estimate_factor: float = 3.0
+    allow_memory_overcommit: bool = False
+    enable_outlier_filtering: bool = False
+    geomproduct_upper_q: float = 0.99
+    jointpdf_lower_q: float = 0.01
+    disable_quality_validation: bool = False
     
     def __post_init__(self):
         """Validate system configuration"""
@@ -258,6 +267,18 @@ class SystemConfiguration:
                 f"Refractive index must be realistic (0.5-3.0), got: {self.refractive_index}",
                 suggestions=["Air: 1.0, Glass: ~1.5, Water: ~1.33"]
             )
+
+        # Basic validation for new parameters
+        if self.chunk_size <= 0:
+            raise ConfigurationError(f"chunk_size must be positive, got: {self.chunk_size}")
+        if not (0.1 <= self.memory_safety_ratio <= 1.0):
+            raise ConfigurationError(f"memory_safety_ratio must be in [0.1,1.0], got: {self.memory_safety_ratio}")
+        if not (0.5 <= self.memory_estimate_factor <= 10.0):
+            raise ConfigurationError(f"memory_estimate_factor must be in [0.5,10], got: {self.memory_estimate_factor}")
+        if not (0.5 <= self.geomproduct_upper_q < 1.0):
+            raise ConfigurationError(f"geomproduct_upper_q must be in [0.5,1), got: {self.geomproduct_upper_q}")
+        if not (0.0 <= self.jointpdf_lower_q < 0.5):
+            raise ConfigurationError(f"jointpdf_lower_q must be in [0,0.5), got: {self.jointpdf_lower_q}")
 
 @dataclass
 class ExportConfiguration:

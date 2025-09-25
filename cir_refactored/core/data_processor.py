@@ -82,18 +82,12 @@ class DataProcessor:
             'ReceptionAngle_rad': lambda x: np.isfinite(x) & (x >= 0) & (x <= np.pi/2),
             'ReflectanceProduct': lambda x: np.isfinite(x) & (x > 0) & (x <= 1),
             'ReflectionCount': lambda x: np.isfinite(x) & (x >= 0) & (x == x.astype(int)),
-            'OriginalEmittedPower_W': lambda x: np.isfinite(x) & (x > 0),  # Deprecated but kept for compatibility
             # NEW: Unbiased fields (preferred)
             'JointPdfA': lambda x: np.isfinite(x) & (x > 0),             # area-domain joint PDF (linear)
             'LogJointPdfA': lambda x: np.isfinite(x),                    # log(area-domain joint PDF)
             'GeomProduct': lambda x: np.isfinite(x) & (x > 0),           # geometric product (linear)
             'LogGeomProduct': lambda x: np.isfinite(x),                  # log(geometric product)
-            # Legacy/new-format compatibility fields (fallback only)
-            'PrimaryRayPdfW': lambda x: np.isfinite(x) & (x > 0),        # direction PDF (omega-domain)
-            'Radiance_R': lambda x: np.isfinite(x) & (x >= 0),
-            'Radiance_G': lambda x: np.isfinite(x) & (x >= 0),
-            'Radiance_B': lambda x: np.isfinite(x) & (x >= 0),
-            'Radiance_A': lambda x: np.isfinite(x) & (x >= 0),
+            # Radiance_* and PrimaryRayPdfW/OriginalEmittedPower_W are diagnostic/legacy; do not hard-filter rows
         }
         
         # Performance tracking
