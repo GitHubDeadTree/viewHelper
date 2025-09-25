@@ -223,43 +223,54 @@ class VectorizedPathEngine:
         reception_angles = path_data['ReceptionAngle_rad'].astype(np.float64).values if 'ReceptionAngle_rad' in path_data.columns else np.zeros(len(path_data))
         reflectance = path_data['ReflectanceProduct'].astype(np.float64).values if 'ReflectanceProduct' in path_data.columns else np.ones(len(path_data))
 
-        # Prefer linear fields; else use log and exp safely
-        if 'JointPdfA' in path_data.columns:
-            joint_pdf = path_data['JointPdfA'].astype(np.float64).values
-        elif 'LogJointPdfA' in path_data.columns:
-            with np.errstate(over='ignore'):
-                joint_pdf = np.exp(path_data['LogJointPdfA'].astype(np.float64).values)
+        # Build in log-domain for numerical stability
+        eps = 1e-300
+        use_log_joint = 'LogJointPdfA' in path_data.columns
+        use_log_geom = 'LogGeomProduct' in path_data.columns
+
+        if use_log_joint:
+            log_joint = path_data['LogJointPdfA'].astype(np.float64).values
+        elif 'JointPdfA' in path_data.columns:
+            joint_pdf_linear = np.maximum(path_data['JointPdfA'].astype(np.float64).values, eps)
+            log_joint = np.log(joint_pdf_linear)
         else:
             logger.warning("JointPdfA/LogJointPdfA not found; returning zeros")
             return np.zeros(len(path_data))
 
-        if 'GeomProduct' in path_data.columns:
-            geom_prod = path_data['GeomProduct'].astype(np.float64).values
-        elif 'LogGeomProduct' in path_data.columns:
-            with np.errstate(over='ignore'):
-                geom_prod = np.exp(path_data['LogGeomProduct'].astype(np.float64).values)
+        if use_log_geom:
+            log_geom = path_data['LogGeomProduct'].astype(np.float64).values
+        elif 'GeomProduct' in path_data.columns:
+            geom_linear = np.maximum(path_data['GeomProduct'].astype(np.float64).values, eps)
+            log_geom = np.log(geom_linear)
         else:
             logger.warning("GeomProduct/LogGeomProduct not found; returning zeros")
             return np.zeros(len(path_data))
 
-        # Guards
-        eps = 1e-15
-        joint_pdf = np.maximum(joint_pdf, eps)
-        geom_prod = np.maximum(geom_prod, 0.0)
-        reflectance = np.clip(reflectance, 0.0, 1.0)
+        # Reflectance in log; clamp to [eps,1]
+        reflectance = np.clip(reflectance, eps, 1.0)
+        log_reflectance = np.log(reflectance)
 
-        # LED term
-        cos_e = np.clip(np.cos(emission_angles), 0.0, 1.0)
-        led_term = ((m + 1.0) / (2.0 * np.pi)) * float(led_power) * np.power(cos_e, m)
+        # LED term in log-domain
+        cos_e = np.cos(emission_angles)
+        cos_pos = (cos_e > 0.0)
+        cos_e_clamped = np.clip(cos_e, eps, 1.0)
+        log_led_const = np.log((m + 1.0) / (2.0 * np.pi)) + np.log(float(led_power))
+        log_led = log_led_const + m * np.log(cos_e_clamped)
 
-        # Measurement function M with FOV mask
-        in_fov = (reception_angles <= float(fov)).astype(np.float64)
-        M = float(A) * float(T_s) * float(g) * in_fov
+        # Measurement function scalar in log-domain
+        log_M_scalar = np.log(float(A)) + np.log(float(T_s)) + np.log(float(g))
 
-        # Contribution per path
-        contrib = (M * led_term * reflectance * geom_prod) / joint_pdf
+        # FOV mask
+        in_fov_mask = (reception_angles <= float(fov)) & cos_pos
 
-        # Clean invalid
+        # Final log contribution
+        log_contrib = log_M_scalar + log_led + log_reflectance + log_geom - log_joint
+
+        # Zero out invalid by -inf, then exp
+        log_contrib = np.where(in_fov_mask, log_contrib, -np.inf)
+        with np.errstate(over='ignore', under='ignore', invalid='ignore'):
+            contrib = np.exp(log_contrib)
+
         contrib = np.where(np.isfinite(contrib), contrib, 0.0)
         return contrib
 
@@ -423,11 +434,10 @@ class VectorizedPathEngine:
                 minlength=num_bins
             )
 
-            # Apply 1/N_k averaging for NLoS reflection counts (k > 0)
-            if refl_count > 0:
-                n_k = np.sum(refl_mask)
-                if n_k > 0:
-                    cir_discrete = cir_discrete / float(n_k)
+            # NOTE: Do NOT apply 1/N_k averaging here.
+            # The per-path contributions are already unbiased; summing bins should yield
+            # total power for this order. Any averaging would artificially shrink power
+            # and make it sample-count dependent.
 
             cir_results[refl_count] = (global_time_axis, cir_discrete)
 

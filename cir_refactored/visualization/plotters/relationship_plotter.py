@@ -1071,16 +1071,15 @@ Dynamic Range: {np.max(received_powers)/np.min(received_powers):.1e}'''
             # Set professional style
             plt.style.use('seaborn-v0_8-whitegrid')
 
-            # Create figure with custom layout
-            fig = plt.figure(figsize=(16, 12), dpi=config.dpi, facecolor='white')
+            # Create figure with custom layout (summary panel removed)
+            fig = plt.figure(figsize=(14, 10), dpi=config.dpi, facecolor='white')
 
-            # Define four quadrants layout
-            ax_path_count = plt.subplot2grid((3, 3), (0, 0), colspan=1, rowspan=1)
-            ax_power_pie = plt.subplot2grid((3, 3), (0, 1), colspan=1, rowspan=1)
-            ax_power_bars = plt.subplot2grid((3, 3), (1, 0), colspan=1, rowspan=1)
-            ax_cumulative = plt.subplot2grid((3, 3), (1, 1), colspan=1, rowspan=1)
-            ax_stats = plt.subplot2grid((3, 3), (0, 2), colspan=1, rowspan=2)
-            ax_detailed = plt.subplot2grid((3, 3), (2, 0), colspan=2, rowspan=1)
+            # Define layout without right-hand summary
+            ax_path_count = plt.subplot2grid((3, 2), (0, 0), colspan=1, rowspan=1)
+            ax_power_pie = plt.subplot2grid((3, 2), (0, 1), colspan=1, rowspan=1)
+            ax_power_bars = plt.subplot2grid((3, 2), (1, 0), colspan=1, rowspan=1)
+            ax_cumulative = plt.subplot2grid((3, 2), (1, 1), colspan=1, rowspan=1)
+            ax_detailed = plt.subplot2grid((3, 2), (2, 0), colspan=2, rowspan=1)
 
             # Process reflection data with intelligent grouping
             unique_reflections = np.unique(reflection_counts)
@@ -1205,45 +1204,7 @@ Dynamic Range: {np.max(received_powers)/np.min(received_powers):.1e}'''
                 ax_cumulative.text(i, pct + 2, f'{pct:.1f}%', ha='center', va='bottom',
                                   fontsize=10, fontweight='bold')
 
-            # Plot 5: Statistics table
-            ax_stats.axis('off')
-
-            # Calculate LOS vs NEE statistics
-            los_power = np.sum(received_powers[los_mask]) if np.any(los_mask) else 0
-            nee_power = np.sum(received_powers[nee_mask]) if np.any(nee_mask) else 0
-            los_percentage = (los_power / total_power * 100) if total_power > 0 else 0
-            nee_percentage = (nee_power / total_power * 100) if total_power > 0 else 0
-
-            stats_text = f'''REFLECTION STATISTICS SUMMARY
-
-OVERVIEW:
-Total Paths: {len(received_powers):,}
-Total Power: {total_power:.2e} W
-Max Reflections: {max_reflections}
-
-LOS vs NEE ANALYSIS:
-LoS Paths: {np.sum(los_mask):,} ({np.sum(los_mask)/len(received_powers)*100:.1f}%)
-NEE Paths: {np.sum(nee_mask):,} ({np.sum(nee_mask)/len(received_powers)*100:.1f}%)
-
-LoS Power: {los_power:.2e} W ({los_percentage:.1f}%)
-NEE Power: {nee_power:.2e} W ({nee_percentage:.1f}%)
-
-DETAILED BREAKDOWN:'''
-
-            for refl in grouped_reflections:
-                stats = reflection_stats[refl]
-                power_pct = stats['power'] / total_power * 100
-                path_pct = stats['count'] / len(received_powers) * 100
-                stats_text += f'''
-{grouped_labels[grouped_reflections.index(refl)]}:
-  Paths: {stats['count']:,} ({path_pct:.1f}%)
-  Power: {stats['power']:.2e} W ({power_pct:.1f}%)
-  Avg Power: {stats['avg_power']:.2e} W'''
-
-            ax_stats.text(0.05, 0.95, stats_text, transform=ax_stats.transAxes,
-                         fontsize=10, verticalalignment='top', fontfamily='monospace',
-                         bbox=dict(boxstyle="round,pad=1.0", facecolor='lightblue',
-                                 alpha=0.1, edgecolor='navy', linewidth=1))
+            # Removed right-hand summary panel per requirement
 
             # Plot 6: Detailed comparison table
             ax_detailed.axis('off')
@@ -1300,8 +1261,9 @@ DETAILED BREAKDOWN:'''
 
             plt.tight_layout(rect=[0, 0, 1, 0.92])
 
-            # Save plot
-            saved_paths = engine.save_figure(fig, output_path, config.save_formats)
+            # Save plot (PNG only; no PDF)
+            save_formats = ['png']
+            saved_paths = engine.save_figure(fig, output_path, save_formats)
             engine.cleanup(fig)
 
             return PlotResult(

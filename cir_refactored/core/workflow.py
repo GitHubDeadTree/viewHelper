@@ -387,12 +387,19 @@ class CIRWorkflowOrchestrator:
             ra_loc = df_local['ReceptionAngle_rad'].astype(np.float64).values if 'ReceptionAngle_rad' in df_local.columns else np.full(len(df_local), np.nan)
             pl_loc = df_local['PathLength_m'].astype(np.float64).values if 'PathLength_m' in df_local.columns else np.full(len(df_local), np.nan)
 
-            refl_loc = df_local['ReflectionCount'].astype(int).values
-            unique_refl_loc = np.unique(refl_loc)
+            # Derive order_raw from segment count where possible, else fallback to ReflectionCount
+            if 'Radiance_B' in df_local.columns:
+                seg_loc = np.rint(df_local['Radiance_B'].astype(np.float64).values)
+                order_loc = np.clip(seg_loc - 1.0, 0, None).astype(int)
+            elif 'ReflectionCount' in df_local.columns:
+                order_loc = df_local['ReflectionCount'].astype(int).values
+            else:
+                order_loc = np.zeros(len(df_local), dtype=int)
+            unique_orders = np.unique(order_loc)
 
             rows_loc = []
-            for k in unique_refl_loc:
-                mask = (refl_loc == k)
+            for k in unique_orders:
+                mask = (order_loc == k)
                 if not np.any(mask):
                     continue
 
@@ -413,7 +420,7 @@ class CIRWorkflowOrchestrator:
                     return float(np.quantile(arr_f, p)) if arr_f.size > 0 else float('nan')
 
                 row = {
-                    'ReflectionCount': int(k),
+                    'OrderRaw': int(k),
                     'SampleCount': n_k,
                     'TotalPower_W': float(np.sum(pw)),
                     'Average_Power_Per_Path_W': float(np.mean(pw)) if n_k > 0 else 0.0,
@@ -530,40 +537,48 @@ class CIRWorkflowOrchestrator:
                 summary['G_per_seg_mean'] = float(np.nanmean(G_per_seg))
 
             # By reflection order
-            if 'ReflectionCount' in df_local.columns:
-                by = df_local.groupby(df_local['ReflectionCount'].astype(int))
+            # Group by order_raw
+            if 'Radiance_B' in df_local.columns or 'ReflectionCount' in df_local.columns:
+                if 'Radiance_B' in df_local.columns:
+                    seg_all = np.rint(df_local['Radiance_B'].astype(np.float64).values)
+                    order_all = np.clip(seg_all - 1.0, 0, None).astype(int)
+                else:
+                    order_all = df_local['ReflectionCount'].astype(int).values
                 mean_inv = {}
                 gp_quant = {}
                 rr_ok_by_order = {}
-                for k, idx in by.groups.items():
-                    idx = list(idx)
+                for k in np.unique(order_all):
+                    idx = np.where(order_all == k)[0]
                     jp_k = jp[idx]
                     gp_k = gp[idx]
                     jp_k = jp_k[np.isfinite(jp_k) & (jp_k > 0)]
                     if jp_k.size > 0:
-                        mean_inv[k] = float(np.mean(1.0 / jp_k))
+                        mean_inv[int(k)] = float(np.mean(1.0 / jp_k))
                     gp_k = gp_k[np.isfinite(gp_k)]
                     if gp_k.size > 0:
-                        gp_quant[k] = {
+                        gp_quant[int(k)] = {
                             'p50': float(np.quantile(gp_k, 0.5)),
                             'p90': float(np.quantile(gp_k, 0.9)),
                             'p99': float(np.quantile(gp_k, 0.99)),
                         }
                     if rr_ratio is not None:
-                        rr_ok_by_order[k] = float(np.mean(valid[idx]))
+                        rr_ok_by_order[int(k)] = float(np.mean(valid[idx]))
                 summary['mean_inv_jointpdf_by_order'] = mean_inv
                 summary['geomproduct_quantiles_by_order'] = gp_quant
                 if rr_ratio is not None:
                     extended['rr_ok_ratio_by_order'] = rr_ok_by_order
 
             # NEE segment count check
-            if 'IsNEEPath' in df_local.columns and 'Radiance_B' in df_local.columns and 'ReflectionCount' in df_local.columns:
+            if 'IsNEEPath' in df_local.columns and 'Radiance_B' in df_local.columns:
                 nee = df_local[df_local['IsNEEPath'] == 1]
                 if len(nee) > 0:
-                    ok = (np.round(nee['Radiance_B'].astype(np.float64).values) == (nee['ReflectionCount'].astype(int).values + 1))
+                    seg_nee = np.rint(nee['Radiance_B'].astype(np.float64).values)
+                    order_nee = np.clip(seg_nee - 1.0, 0, None).astype(int)
+                    diffB_arr = nee['Radiance_B'].astype(np.float64).values - (order_nee + 1)
+                    ok = (np.abs(diffB_arr) <= 0.5)
                     summary['nee_segment_count_ok_ratio'] = float(np.mean(ok))
                     # diffB diagnostics
-                    diffB = nee['Radiance_B'].astype(np.float64).values - (nee['ReflectionCount'].astype(int).values + 1)
+                    diffB = diffB_arr
                     extended['diffB_stats'] = {
                         'mean': float(np.mean(diffB)),
                         'std': float(np.std(diffB)),
@@ -571,10 +586,10 @@ class CIRWorkflowOrchestrator:
                         'max': float(np.max(diffB)),
                         'nonzero_ratio': float(np.mean(np.abs(diffB) > 0.0)),
                     }
-                    # Nonzero ratio by order
+                    # Nonzero ratio by order_raw
                     nz_by_order = {}
-                    for k in np.unique(nee['ReflectionCount'].astype(int).values):
-                        m = (nee['ReflectionCount'].astype(int).values == k)
+                    for k in np.unique(order_nee):
+                        m = (order_nee == k)
                         nz_by_order[int(k)] = float(np.mean(np.abs(diffB[m]) > 0.0)) if np.any(m) else float('nan')
                     extended['diffB_nonzero_ratio_by_order'] = nz_by_order
 
@@ -644,8 +659,14 @@ class CIRWorkflowOrchestrator:
 
                 # Export suspicious cluster: high order & rr_bad & diffB<0
                 try:
-                    if diffB is not None and 'ReflectionCount' in df_local.columns:
-                        orders = df_local['ReflectionCount'].astype(int).values
+                    if diffB is not None:
+                        if 'Radiance_B' in df_local.columns:
+                            seg_all = np.rint(df_local['Radiance_B'].astype(np.float64).values)
+                            orders = np.clip(seg_all - 1.0, 0, None).astype(int)
+                        elif 'ReflectionCount' in df_local.columns:
+                            orders = df_local['ReflectionCount'].astype(int).values
+                        else:
+                            orders = np.zeros(len(df_local), dtype=int)
                         mask_sus = rr_bad & (diffB < 0) & (orders >= 3)
                         if np.any(mask_sus):
                             cols_avail = [c for c in ['PathIndex','ReflectionCount','Radiance_B','LogJointPdfA','Radiance_R','Radiance_G','LogGeomProduct'] if c in df_local.columns]
@@ -662,8 +683,14 @@ class CIRWorkflowOrchestrator:
                     logger.warning(f"Failed to export rr_bad/diffB suspicious subset: {e}")
 
                 # Order-focused tail summary
-                if 'ReflectionCount' in df_local.columns and diffB is not None:
-                    orders = df_local['ReflectionCount'].astype(int).values
+                if diffB is not None:
+                    if 'Radiance_B' in df_local.columns:
+                        seg_all2 = np.rint(df_local['Radiance_B'].astype(np.float64).values)
+                        orders = np.clip(seg_all2 - 1.0, 0, None).astype(int)
+                    elif 'ReflectionCount' in df_local.columns:
+                        orders = df_local['ReflectionCount'].astype(int).values
+                    else:
+                        orders = np.zeros(len(df_local), dtype=int)
                     summary_by_order = {}
                     for k in np.unique(orders):
                         mk = (orders == k)
@@ -829,7 +856,16 @@ class CIRWorkflowOrchestrator:
         )
         
         # Execute path-based calculation for NEE paths (prefer IsNEEPath when available)
-        nlos_data = data[data['IsNEEPath'] == 1] if ('IsNEEPath' in data.columns) else data[data['ReflectionCount'] > 0]
+        if 'IsNEEPath' in data.columns:
+            nlos_data = data[data['IsNEEPath'] == 1]
+        else:
+            # Fallback: derive order_raw from segment count (Radiance_B)
+            if 'Radiance_B' in data.columns:
+                seg = np.rint(data['Radiance_B'].astype(np.float64)).clip(lower=0)
+                order_raw = (seg - 1).clip(lower=0).astype(int)
+                nlos_data = data[order_raw > 0]
+            else:
+                nlos_data = data[data['ReflectionCount'] > 0] if 'ReflectionCount' in data.columns else data
         if len(nlos_data) > 0:
             # Optional: outlier filtering per reflection count (configurable)
             nlos_data = self._apply_outlier_filtering_if_enabled(nlos_data)
@@ -905,15 +941,18 @@ class CIRWorkflowOrchestrator:
         reflection_cir_data = None
         reflection_stats = None
 
-        # Check if reflection count analysis is enabled and data contains ReflectionCount
+        # Check if reflection count analysis is enabled
         enable_reflection_analysis = getattr(self.config.system, 'enable_reflection_analysis', True)
-        if enable_reflection_analysis and 'ReflectionCount' in data.columns:
+        if enable_reflection_analysis:
             logger.info("Phase 3.1: Calculating CIR by reflection count")
             reflection_start = time.time()
 
             try:
-                # Get reflection count statistics
-                reflection_stats = self.path_engine.get_reflection_count_statistics(data)
+                # Use filtered NLoS data for reflection analysis; fallback to original if empty
+                reflection_source = nlos_data if len(nlos_data) > 0 else data
+
+                # Get reflection/order statistics (engine handles order_raw fallback)
+                reflection_stats = self.path_engine.get_reflection_count_statistics(reflection_source)
                 logger.info(f"Reflection count distribution: {reflection_stats.get('unique_reflection_counts', 0)} levels")
 
                 # Calculate CIR for each reflection count with 0.1ns resolution
@@ -921,7 +960,7 @@ class CIRWorkflowOrchestrator:
                 max_reflections = getattr(self.config.system, 'max_reflection_count', None)
 
                 reflection_cir_data = self.path_engine.calculate_cir_by_reflection_count(
-                    data, channel_params,
+                    reflection_source, channel_params,
                     time_resolution=time_resolution,
                     max_reflections=max_reflections
                 )
@@ -1037,8 +1076,8 @@ class CIRWorkflowOrchestrator:
         if not cfg:
             return df
 
-        if 'ReflectionCount' not in df.columns:
-            return df
+        # Derive grouping key: use order_raw from segment count when available; else ReflectionCount
+        use_order_raw = 'Radiance_B' in df.columns
 
         # Resolve linear columns from log if needed
         def get_linear(col, log_col):
@@ -1061,28 +1100,57 @@ class CIRWorkflowOrchestrator:
         kept_idx = []
         removed_total = 0
 
-        for k in np.sort(df['ReflectionCount'].dropna().unique().astype(int)):
-            group_mask = (df['ReflectionCount'] == k)
-            if not np.any(group_mask):
-                continue
+        if use_order_raw:
+            seg_all = np.rint(df['Radiance_B'].astype(np.float64)).clip(lower=0)
+            order_all = (seg_all - 1).clip(lower=0).astype(int)
+            unique_orders = np.sort(order_all.unique())
+            for k in unique_orders:
+                group_mask = (order_all == k)
+                if not np.any(group_mask):
+                    continue
 
-            gp = geom_series[group_mask]
-            jp = joint_series[group_mask]
+                gp = geom_series[group_mask]
+                jp = joint_series[group_mask]
 
-            # Compute thresholds
-            try:
-                gp_thr = float(np.quantile(gp[np.isfinite(gp)], q_high))
-                jp_thr = float(np.quantile(jp[np.isfinite(jp)], q_low))
-            except Exception:
-                gp_thr = np.inf
-                jp_thr = 0.0
+                # Compute thresholds
+                try:
+                    gp_thr = float(np.quantile(gp[np.isfinite(gp)], q_high))
+                    jp_thr = float(np.quantile(jp[np.isfinite(jp)], q_low))
+                except Exception:
+                    gp_thr = np.inf
+                    jp_thr = 0.0
 
-            mask_keep = (gp <= gp_thr) & (jp >= jp_thr)
-            kept_idx.extend(list(df[group_mask][mask_keep].index))
+                mask_keep = (gp <= gp_thr) & (jp >= jp_thr)
+                kept_idx.extend(list(df[group_mask][mask_keep].index))
 
-            removed = int(np.sum(~mask_keep))
-            removed_total += removed
-            logger.info(f"Outlier filtering (refl={k}): kept={int(np.sum(mask_keep))}, removed={removed}, gp_thr={gp_thr:.3e}, jp_thr={jp_thr:.3e}")
+                removed = int(np.sum(~mask_keep))
+                removed_total += removed
+                logger.info(f"Outlier filtering (order_raw={k}): kept={int(np.sum(mask_keep))}, removed={removed}, gp_thr={gp_thr:.3e}, jp_thr={jp_thr:.3e}")
+        else:
+            if 'ReflectionCount' not in df.columns:
+                return df
+            for k in np.sort(df['ReflectionCount'].dropna().unique().astype(int)):
+                group_mask = (df['ReflectionCount'] == k)
+                if not np.any(group_mask):
+                    continue
+
+                gp = geom_series[group_mask]
+                jp = joint_series[group_mask]
+
+                # Compute thresholds
+                try:
+                    gp_thr = float(np.quantile(gp[np.isfinite(gp)], q_high))
+                    jp_thr = float(np.quantile(jp[np.isfinite(jp)], q_low))
+                except Exception:
+                    gp_thr = np.inf
+                    jp_thr = 0.0
+
+                mask_keep = (gp <= gp_thr) & (jp >= jp_thr)
+                kept_idx.extend(list(df[group_mask][mask_keep].index))
+
+                removed = int(np.sum(~mask_keep))
+                removed_total += removed
+                logger.info(f"Outlier filtering (refl={k}): kept={int(np.sum(mask_keep))}, removed={removed}, gp_thr={gp_thr:.3e}, jp_thr={jp_thr:.3e}")
 
         if removed_total == 0:
             return df
