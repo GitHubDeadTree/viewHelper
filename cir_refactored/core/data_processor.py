@@ -222,6 +222,17 @@ class DataProcessor:
                                     static_params[param_name] = param_value
                                 except (ValueError, IndexError):
                                     continue
+
+                        # Handle markdown-like table format: "name | value" or "name|value"
+                        elif '|' in clean_line:
+                            parts = [p.strip() for p in clean_line.split('|') if len(p.strip()) > 0]
+                            if len(parts) >= 2:
+                                try:
+                                    param_name = parts[0]
+                                    param_value = float(parts[1])
+                                    static_params[param_name] = param_value
+                                except (ValueError, IndexError):
+                                    continue
                     elif not line.startswith('#'):
                         break  # Stop at first non-comment line
                         

@@ -163,73 +163,35 @@ class VectorizedPathEngine:
     
     def calculate_powers(self, path_data: pd.DataFrame, params: ChannelParameters) -> np.ndarray:
         """
-        UPDATED: Calculate received powers using unbiased normalization when possible
-        
-        This method automatically detects the data format and chooses the appropriate
-        calculation method:
-        - New format (with PrimaryRayPdfW + Radiance_RGB): Complete unbiased calculation
-        - Legacy format: Falls back to old VLC channel model with deprecation warning
-        
-        Args:
-            path_data: DataFrame with path information
-            params: Enhanced channel parameters with static_params support
-            
-        Returns:
-            Array of received powers for each path (W)
+        Calculate received powers using unbiased joint estimator (no fallback).
+
+        Requires either JointPdfA/GeomProduct or their log counterparts, and valid static_params.
         """
         if len(path_data) == 0:
             return np.array([])
-        
+
+        if params.static_params is None:
+            raise ValueError("Missing static parameters: static_params is required for unbiased joint calculation")
+
+        has_joint = ('JointPdfA' in path_data.columns or 'LogJointPdfA' in path_data.columns)
+        has_geom = ('GeomProduct' in path_data.columns or 'LogGeomProduct' in path_data.columns)
+        if not (has_joint and has_geom):
+            missing = []
+            if not has_joint:
+                missing.append('JointPdfA/LogJointPdfA')
+            if not has_geom:
+                missing.append('GeomProduct/LogGeomProduct')
+            raise ValueError(f"Missing required unbiased fields: {missing}")
+
         import time
         start_time = time.time()
-        
-        # Preferred unbiased joint fields (area-domain)
-        has_joint_linear = all(field in path_data.columns for field in ['JointPdfA', 'GeomProduct'])
-        has_joint_log = all(field in path_data.columns for field in ['LogJointPdfA', 'LogGeomProduct'])
 
-        # New-format radiance+pdf fallback
-        required_new_fields = ['PrimaryRayPdfW', 'Radiance_R', 'Radiance_G', 'Radiance_B']
-        has_new_fields = all(field in path_data.columns for field in required_new_fields)
-        
-        # Check if static parameters are available
-        has_static_params = hasattr(params, 'static_params') and params.static_params is not None
-        
-        if (has_joint_linear or has_joint_log) and has_static_params:
-            logger.info("Using unbiased joint estimator with area-domain joint PDF and geometric product")
-            received_powers = self.calculate_unbiased_powers_joint(path_data, params.static_params)
-        elif has_new_fields and has_static_params:
-            # Use complete unbiased calculation (PREFERRED)
-            logger.info("Using complete unbiased normalization with exact PDF and radiance")
-            received_powers = self.calculate_unbiased_powers_complete(
-                path_data, params.static_params
-            )
-            
-            # Validate the unbiased calculation
-            validation_results = self.validate_unbiased_calculation(
-                received_powers, path_data, params.static_params
-            )
-            
-            # Log key validation metrics
-            if 'pdf_integration' in validation_results:
-                pdf_ratio = validation_results['pdf_integration']['integration_ratio']
-                logger.info(f"PDF integration check: ratio = {pdf_ratio:.3f} (should be ~1.0)")
-            
-        else:
-            # Fallback to legacy method with warnings
-            if not has_new_fields:
-                logger.warning("New normalization fields not available. "
-                              f"Missing: {[f for f in required_new_fields if f not in path_data.columns]}")
-            if not has_static_params:
-                logger.warning("Static parameters not available in ChannelParameters")
-            
-            logger.warning("Falling back to DEPRECATED legacy calculation method")
-            received_powers = self._calculate_powers_legacy(path_data, params)
-        
+        received_powers = self.calculate_unbiased_powers_joint(path_data, params.static_params)
+
         computation_time = (time.time() - start_time) * 1000
         total_power = np.sum(received_powers)
-        logger.info(f"Power calculation: {len(path_data)} paths in {computation_time:.1f}ms, "
-                   f"total: {total_power:.2e} W")
-        
+        logger.info(f"Power calculation (unbiased joint): {len(path_data)} paths in {computation_time:.1f}ms, total: {total_power:.2e} W")
+
         return received_powers
 
     def calculate_unbiased_powers_joint(self, path_data: pd.DataFrame, static_params: Dict[str, float]) -> np.ndarray:
@@ -301,59 +263,7 @@ class VectorizedPathEngine:
         contrib = np.where(np.isfinite(contrib), contrib, 0.0)
         return contrib
 
-    def _calculate_powers_legacy(self, path_data: pd.DataFrame, params: ChannelParameters) -> np.ndarray:
-        """
-        DEPRECATED: Legacy power calculation for backward compatibility
-        
-        This method implements the old VLC channel model with optional empirical normalization.
-        It is kept for compatibility but should be replaced with unbiased calculation.
-        """
-        logger.warning("Using DEPRECATED legacy power calculation method")
-        
-        # Extract path parameters (vectorized) - old method
-        distances = path_data['PathLength_m'].values
-        emission_angles = path_data['EmissionAngle_rad'].values  
-        reception_angles = path_data['ReceptionAngle_rad'].values
-        reflectance_products = path_data['ReflectanceProduct'].values
-        emitted_powers = path_data['OriginalEmittedPower_W'].values
-        
-        # Vectorized VLC channel calculation (old method)
-        # H_i = (A * (m+1) * cos^m(phi_i) * cos(theta_i) * R_i) / (2*pi * d_i^2)
-        
-        # Lambertian emission pattern: cos^m(phi_i) 
-        cos_emission = np.cos(emission_angles)
-        lambertian_pattern = np.power(cos_emission, params.lambertian_order)
-        
-        # Reception angle factor: cos(theta_i)
-        cos_reception = np.cos(reception_angles) 
-        
-        # Distance attenuation: 1/d^2
-        distance_attenuation = 1.0 / (distances ** 2)
-        
-        # Complete path gain calculation (vectorized)
-        path_gains = (
-            params.receiver_area_m2 * 
-            (params.lambertian_order + 1) *
-            lambertian_pattern *
-            cos_reception *
-            reflectance_products * 
-            distance_attenuation
-        ) / (2 * np.pi)
-        
-        # Apply optical components
-        path_gains *= params.optical_filter_gain * params.optical_concentration
-        
-        # Calculate received powers
-        received_powers = emitted_powers * path_gains
-        
-        # Apply power normalization if enabled
-        if self.normalize_power:
-            received_powers = self._apply_normalization(received_powers, params.led_power_W)
-        
-        computation_time = (time.time() - start_time) * 1000
-        logger.debug(f"Vectorized power calculation: {len(path_data)} paths in {computation_time:.1f}ms")
-        
-        return received_powers
+    # Legacy method removed per new policy: no fallback allowed
     
     def calculate_delays(self, path_data: pd.DataFrame, params: ChannelParameters) -> np.ndarray:
         """

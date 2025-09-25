@@ -246,6 +246,16 @@ class CIRWorkflowOrchestrator:
             calc_time = (time.time() - calc_start) * 1000
             logger.info(f"Calculation completed in {calc_time:.1f}ms")
             
+            # Phase 3.1: Diagnostics report (non-fatal)
+            try:
+                self._write_reflection_diagnostics(
+                    original_data=data,
+                    input_csv=input_csv,
+                    analysis_dir=analysis_dir
+                )
+            except Exception as e:
+                logger.warning(f"Diagnostics report generation failed: {e}")
+
             # Phase 4: Data persistence (critical - must succeed)
             logger.info("Phase 4: Data persistence")
             storage_start = time.time()
@@ -306,6 +316,134 @@ class CIRWorkflowOrchestrator:
         except Exception as e:
             logger.error(f"Unexpected analysis failure: {e}")
             raise RuntimeError(f"Analysis failed due to unexpected error: {e}")
+
+    def _write_reflection_diagnostics(self, original_data: pd.DataFrame, input_csv: Path, analysis_dir: Path) -> None:
+        """Generate per-reflection diagnostics and write to file (JSON and CSV)."""
+        if original_data is None or len(original_data) == 0:
+            logger.info("Diagnostics skipped: empty dataset")
+            return
+
+        if 'ReflectionCount' not in original_data.columns:
+            logger.info("Diagnostics skipped: ReflectionCount column not found")
+            return
+
+        # Align with calculation filter (prefer NEE paths; else ReflectionCount>0)
+        if 'IsNEEPath' in original_data.columns:
+            data_nlos = original_data[original_data['IsNEEPath'] == 1]
+        else:
+            data_nlos = original_data[original_data['ReflectionCount'] > 0]
+
+        if len(data_nlos) == 0:
+            logger.info("Diagnostics skipped: no NLoS paths")
+            return
+
+        # Build ChannelParameters from input static params and config (independent of main calc path)
+        static_params = self.data_processor.extract_static_parameters_enhanced(input_csv)
+        channel_params = ChannelParameters(
+            led_power_W=sum(led.power_W for led in self.config.led_sources),
+            receiver_area_m2=static_params.get('A_receiver_area_m2', 
+                                               sum(pd.area_m2 for pd in self.config.photodetectors)),
+            optical_filter_gain=static_params.get('T_s_optical_filter_gain', 1.0),
+            optical_concentration=static_params.get('g_optical_concentration', 1.0),
+            lambertian_order=static_params.get('m_led_lambertian_order', 1.0),
+            refractive_index=self.config.system.refractive_index,
+            light_speed=static_params.get('c_light_speed_ms', 3e8),
+            static_params=static_params
+        )
+
+        # Compute per-path contributions using the same engine (recomputed for diagnostics)
+        engine = VectorizedPathEngine(normalize_power=False)
+        try:
+            powers = engine.calculate_powers(data_nlos, channel_params)
+        except Exception as e:
+            logger.warning(f"Diagnostics power calculation failed: {e}")
+            return
+
+        # Prepare helper accessors
+        def get_linear(df: pd.DataFrame, lin: str, log: str) -> np.ndarray:
+            if lin in df.columns:
+                return df[lin].astype(np.float64).values
+            if log in df.columns:
+                with np.errstate(over='ignore'):
+                    return np.exp(df[log].astype(np.float64).values)
+            return np.full(len(df), np.nan, dtype=np.float64)
+
+        joint_pdf = get_linear(data_nlos, 'JointPdfA', 'LogJointPdfA')
+        geom_prod = get_linear(data_nlos, 'GeomProduct', 'LogGeomProduct')
+        refl_prod = data_nlos['ReflectanceProduct'].astype(np.float64).values if 'ReflectanceProduct' in data_nlos.columns else np.full(len(data_nlos), np.nan)
+        em_angle = data_nlos['EmissionAngle_rad'].astype(np.float64).values if 'EmissionAngle_rad' in data_nlos.columns else np.full(len(data_nlos), np.nan)
+        rc_angle = data_nlos['ReceptionAngle_rad'].astype(np.float64).values if 'ReceptionAngle_rad' in data_nlos.columns else np.full(len(data_nlos), np.nan)
+        path_len = data_nlos['PathLength_m'].astype(np.float64).values if 'PathLength_m' in data_nlos.columns else np.full(len(data_nlos), np.nan)
+
+        # Group by reflection count
+        refl_counts = data_nlos['ReflectionCount'].astype(int).values
+        unique_refl = np.unique(refl_counts)
+
+        rows = []
+        for k in unique_refl:
+            mask = (refl_counts == k)
+            if not np.any(mask):
+                continue
+
+            pw = powers[mask]
+            jp = joint_pdf[mask]
+            gp = geom_prod[mask]
+            rp = refl_prod[mask]
+            ea = em_angle[mask]
+            ra = rc_angle[mask]
+            pl = path_len[mask]
+
+            n_k = int(np.sum(mask))
+            zero_thr = 1e-30
+            zero_frac = float(np.sum(pw <= zero_thr)) / float(n_k)
+
+            def q(arr, p):
+                arr_f = arr[np.isfinite(arr)]
+                return float(np.quantile(arr_f, p)) if arr_f.size > 0 else float('nan')
+
+            row = {
+                'ReflectionCount': int(k),
+                'SampleCount': n_k,
+                'TotalPower_W': float(np.sum(pw)),
+                'Average_Power_Per_Path_W': float(np.mean(pw)) if n_k > 0 else 0.0,
+                'Zero_Contribution_Fraction': zero_frac,
+                'JointPdfA_mean_inv': float(np.mean(1.0 / np.maximum(jp, 1e-300))) if np.any(np.isfinite(jp)) else float('nan'),
+                'JointPdfA_min': float(np.nanmin(jp)) if np.any(np.isfinite(jp)) else float('nan'),
+                'JointPdfA_p1': q(jp, 0.01),
+                'JointPdfA_p50': q(jp, 0.5),
+                'JointPdfA_p99': q(jp, 0.99),
+                'GeomProduct_p1': q(gp, 0.01),
+                'GeomProduct_p50': q(gp, 0.5),
+                'GeomProduct_p99': q(gp, 0.99),
+                'ReflectanceProduct_p50': q(rp, 0.5),
+                'EmissionAngle_deg_p50': float(np.degrees(q(ea, 0.5))) if np.isfinite(q(ea, 0.5)) else float('nan'),
+                'ReceptionAngle_deg_p50': float(np.degrees(q(ra, 0.5))) if np.isfinite(q(ra, 0.5)) else float('nan'),
+                'PathLength_m_p50': q(pl, 0.5)
+            }
+            rows.append(row)
+
+        if not rows:
+            logger.info("Diagnostics found no reflection groups to report")
+            return
+
+        # Write diagnostics files
+        diag_dir = analysis_dir / 'diagnostics'
+        diag_dir.mkdir(exist_ok=True)
+        import json
+        diag_json = diag_dir / 'reflection_diagnostics.json'
+        with open(diag_json, 'w', encoding='utf-8') as f:
+            json.dump({'reflection_groups': rows}, f, indent=2)
+
+        # Also CSV for quick inspection
+        import csv
+        diag_csv = diag_dir / 'reflection_diagnostics.csv'
+        with open(diag_csv, 'w', newline='', encoding='utf-8') as f:
+            writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+            writer.writeheader()
+            for r in rows:
+                writer.writerow(r)
+
+        logger.info(f"Diagnostics written: {diag_json} / {diag_csv}")
     
     def _validate_inputs(self, input_csv: Path):
         """Validate input file and configuration"""
@@ -441,7 +579,7 @@ class CIRWorkflowOrchestrator:
         # Execute path-based calculation for NEE paths (prefer IsNEEPath when available)
         nlos_data = data[data['IsNEEPath'] == 1] if ('IsNEEPath' in data.columns) else data[data['ReflectionCount'] > 0]
         if len(nlos_data) > 0:
-            # Calculate powers using new unbiased method (when available)
+            # Calculate powers using unbiased joint method (no fallback)
             nlos_powers = self.path_engine.calculate_powers(nlos_data, channel_params)
             nlos_delays = self.path_engine.calculate_delays(nlos_data, channel_params) 
             
@@ -461,11 +599,7 @@ class CIRWorkflowOrchestrator:
                 paths_processed=len(nlos_data)
             )
             
-            # Log calculation method used
-            if compatibility['recommended_approach'] == 'unbiased_complete':
-                logger.info(f"Used unbiased normalization for {len(nlos_data)} NLoS paths")
-            else:
-                logger.warning(f"Used legacy calculation for {len(nlos_data)} NLoS paths")
+            logger.info(f"Used unbiased joint estimator for {len(nlos_data)} NLoS paths")
                 
         else:
             nlos_result = CalculationResult(
