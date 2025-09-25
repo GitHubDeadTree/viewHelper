@@ -244,6 +244,8 @@ class SystemConfiguration:
     geomproduct_upper_q: float = 0.99
     jointpdf_lower_q: float = 0.01
     disable_quality_validation: bool = False
+    # New switch: physical flux summation mode (PDF-independent)
+    use_physical_sum_mode: bool = False
     
     def __post_init__(self):
         """Validate system configuration"""

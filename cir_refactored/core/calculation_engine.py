@@ -276,6 +276,69 @@ class VectorizedPathEngine:
 
     # Legacy method removed per new policy: no fallback allowed
     
+    def calculate_powers_physical_sum(self, path_data: pd.DataFrame, static_params: Dict[str, float]) -> np.ndarray:
+        """
+        Physical flux summation without dividing by PDF.
+
+        contrib_phys = A · T_s · g · chi_FOV · LED_term(m,cos_e) · ReflectanceProduct · GeomProduct
+
+        Notes:
+        - Implemented fully in log-domain for numerical stability
+        - Does NOT require JointPdfA/LogJointPdfA
+        - Requires GeomProduct/LogGeomProduct, ReflectanceProduct, angles
+        """
+        if len(path_data) == 0:
+            return np.array([])
+
+        # Static parameters
+        A = static_params.get('A_receiver_area_m2', 1e-4)
+        T_s = static_params.get('T_s_optical_filter_gain', 1.0)
+        g = static_params.get('g_optical_concentration', 1.0)
+        m = static_params.get('m_led_lambertian_order', 1.0)
+        fov = static_params.get('FOV_receiver_rad', np.pi)
+        led_power = static_params.get('total_led_power', static_params.get('led_power_W', 1.0))
+
+        # Required columns
+        emission_angles = path_data['EmissionAngle_rad'].astype(np.float64).values
+        reception_angles = path_data['ReceptionAngle_rad'].astype(np.float64).values if 'ReceptionAngle_rad' in path_data.columns else np.zeros(len(path_data))
+        reflectance = path_data['ReflectanceProduct'].astype(np.float64).values if 'ReflectanceProduct' in path_data.columns else np.ones(len(path_data))
+
+        eps = 1e-300
+        # Geom in log
+        if 'LogGeomProduct' in path_data.columns:
+            log_geom = path_data['LogGeomProduct'].astype(np.float64).values
+        elif 'GeomProduct' in path_data.columns:
+            geom_linear = np.maximum(path_data['GeomProduct'].astype(np.float64).values, eps)
+            log_geom = np.log(geom_linear)
+        else:
+            logger.warning("GeomProduct/LogGeomProduct not found; returning zeros")
+            return np.zeros(len(path_data))
+
+        # Reflectance in log; clamp to [eps,1]
+        reflectance = np.clip(reflectance, eps, 1.0)
+        log_reflectance = np.log(reflectance)
+
+        # LED term in log
+        cos_e = np.cos(emission_angles)
+        cos_pos = (cos_e > 0.0)
+        cos_e_clamped = np.clip(cos_e, eps, 1.0)
+        log_led_const = np.log((m + 1.0) / (2.0 * np.pi)) + np.log(float(led_power))
+        log_led = log_led_const + m * np.log(cos_e_clamped)
+
+        # Measurement function scalar in log
+        log_M_scalar = np.log(float(A)) + np.log(float(T_s)) + np.log(float(g))
+
+        in_fov_mask = (reception_angles <= float(fov)) & cos_pos
+
+        log_contrib = log_M_scalar + log_led + log_reflectance + log_geom
+        log_contrib = np.where(in_fov_mask, log_contrib, -np.inf)
+
+        with np.errstate(over='ignore', under='ignore', invalid='ignore'):
+            contrib = np.exp(log_contrib)
+
+        contrib = np.where(np.isfinite(contrib), contrib, 0.0)
+        return contrib
+    
     def calculate_delays(self, path_data: pd.DataFrame, params: ChannelParameters) -> np.ndarray:
         """
         Calculate propagation delays using vectorized operations
@@ -346,7 +409,8 @@ class VectorizedPathEngine:
 
     def calculate_cir_by_reflection_count(self, path_data: pd.DataFrame, params: ChannelParameters,
                                         time_resolution: float = 1e-10, max_delay_factor: float = 1.2,
-                                        max_reflections: Optional[int] = None) -> Dict[int, Tuple[np.ndarray, np.ndarray]]:
+                                        max_reflections: Optional[int] = None,
+                                        mode: str = 'unbiased') -> Dict[int, Tuple[np.ndarray, np.ndarray]]:
         """
         Calculate CIR separated by reflection count for detailed multipath analysis
 
@@ -393,7 +457,10 @@ class VectorizedPathEngine:
         logger.info(f"Processing CIR for reflection counts: {reflection_counts}")
 
         # Calculate powers and delays for all paths (vectorized)
-        received_powers = self.calculate_powers(path_data, params)
+        if mode == 'physical_sum':
+            received_powers = self.calculate_powers_physical_sum(path_data, params.static_params)
+        else:
+            received_powers = self.calculate_powers(path_data, params)
         delays = self.calculate_delays(path_data, params)
 
         if len(received_powers) == 0 or len(delays) == 0:

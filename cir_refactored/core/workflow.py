@@ -870,8 +870,14 @@ class CIRWorkflowOrchestrator:
             # Optional: outlier filtering per reflection count (configurable)
             nlos_data = self._apply_outlier_filtering_if_enabled(nlos_data)
 
-            # Calculate powers using unbiased joint method (no fallback)
-            nlos_powers = self.path_engine.calculate_powers(nlos_data, channel_params)
+            # Calculate powers using selected mode
+            physical_sum_mode = getattr(self.config.system, 'use_physical_sum_mode', False)
+            if physical_sum_mode:
+                logger.info("Using physical-sum mode for NLoS powers (PDF-independent)")
+                nlos_powers = self.path_engine.calculate_powers_physical_sum(nlos_data, channel_params.static_params)
+            else:
+                # Unbiased joint estimator (default)
+                nlos_powers = self.path_engine.calculate_powers(nlos_data, channel_params)
             nlos_delays = self.path_engine.calculate_delays(nlos_data, channel_params) 
             
             # Calculate path gains (for compatibility with legacy code)
@@ -962,7 +968,8 @@ class CIRWorkflowOrchestrator:
                 reflection_cir_data = self.path_engine.calculate_cir_by_reflection_count(
                     reflection_source, channel_params,
                     time_resolution=time_resolution,
-                    max_reflections=max_reflections
+                    max_reflections=max_reflections,
+                    mode=('physical_sum' if getattr(self.config.system, 'use_physical_sum_mode', False) else 'unbiased')
                 )
 
                 reflection_time = (time.time() - reflection_start) * 1000
