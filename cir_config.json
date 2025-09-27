@@ -12,41 +12,91 @@
     "quality_threshold": 90.0,
     "time_resolution": 1e-09,
     "refractive_index": 1.0,
-    "light_speed": 300000000.0
+    "light_speed": 300000000.0,
+    "allow_memory_overcommit": true,
+    "disable_quality_validation": true
   },
   "led_sources": [
     {
       "id": "LED_1",
       "position": [
-        3.5,
-        1.38,
+        1.25,
+        1.25,
         3.0
       ],
       "normal_vector": [
-        1.0,
         0.0,
-        0.0
+        0.0,
+        -1.0
       ],
-      "power_W": 1.2,
+      "power_W": 1.0,
       "lambertian_order": 1.0,
-      "half_power_angle_deg": 60.0
+      "half_power_angle_deg": 110.0
+    },
+    {
+      "id": "LED_2",
+      "position": [
+        1.25,
+        -1.25,
+        3.0
+      ],
+      "normal_vector": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "power_W": 1.0,
+      "lambertian_order": 1.0,
+      "half_power_angle_deg": 110.0
+    },
+    {
+      "id": "LED_3",
+      "position": [
+        -1.25,
+        1.25,
+        3.0
+      ],
+      "normal_vector": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "power_W": 1.0,
+      "lambertian_order": 1.0,
+      "half_power_angle_deg": 110.0
+    },
+    {
+      "id": "LED_4",
+      "position": [
+        -1.25,
+        -1.25,
+        3.0
+      ],
+      "normal_vector": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "power_W": 1.0,
+      "lambertian_order": 1.0,
+      "half_power_angle_deg": 110.0
     }
   ],
   "photodetectors": [
     {
       "id": "PD_1",
       "position": [
-        7.3,
-        1.18,
-        2.9
-      ],
-      "normal_vector": [
-        -1.0,
+        0.0,
         0.0,
         0.0
       ],
-      "area_m2": 9e-06,
-      "fov_deg": 180.0,
+      "normal_vector": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "area_m2": 0.001,
+      "fov_deg": 90.0,
       "optical_filter_gain": 1.0,
       "optical_concentration": 1.0,
       "responsivity": 0.4

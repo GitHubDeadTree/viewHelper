@@ -33,20 +33,25 @@ class DataValidationResult:
     errors: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
     suggestions: List[str] = field(default_factory=list)
+    info: List[str] = field(default_factory=list)
     data_quality_score: float = 0.0
-    
+
     def add_error(self, message: str) -> None:
         """Add validation error"""
         self.errors.append(message)
         self.is_valid = False
-    
+
     def add_warning(self, message: str) -> None:
         """Add validation warning"""
         self.warnings.append(message)
-    
+
     def add_suggestion(self, message: str) -> None:
-        """Add improvement suggestion"""
+        """Add validation suggestion"""
         self.suggestions.append(message)
+
+    def add_info(self, message: str) -> None:
+        """Add informational message"""
+        self.info.append(message)
 
 @dataclass
 class SamplingConfig:
@@ -200,9 +205,34 @@ class DataValidator:
                     continue
         
         if len(numeric_arrays) > 1:
-            lengths = list(numeric_arrays.values())
-            if not all(length == lengths[0] for length in lengths):
-                result.add_error(f"Inconsistent array lengths: {numeric_arrays}")
+            # Group arrays by expected logical groupings for CIR data
+            path_data_arrays = {}
+            cir_data_arrays = {}
+
+            for key, length in numeric_arrays.items():
+                # CIR-specific arrays (time domain data)
+                if key in ['time_axis', 'cir_discrete']:
+                    cir_data_arrays[key] = length
+                # Path data arrays (per-path data)
+                else:
+                    path_data_arrays[key] = length
+
+            # Check consistency within each group
+            if len(path_data_arrays) > 1:
+                path_lengths = list(path_data_arrays.values())
+                if not all(length == path_lengths[0] for length in path_lengths):
+                    result.add_error(f"Inconsistent path data array lengths: {path_data_arrays}")
+
+            if len(cir_data_arrays) > 1:
+                cir_lengths = list(cir_data_arrays.values())
+                if not all(length == cir_lengths[0] for length in cir_lengths):
+                    result.add_error(f"Inconsistent CIR data array lengths: {cir_data_arrays}")
+
+            # CIR arrays are expected to be different length than path arrays - this is normal
+            if path_data_arrays and cir_data_arrays:
+                path_length = list(path_data_arrays.values())[0]
+                cir_length = list(cir_data_arrays.values())[0]
+                result.add_info(f"CIR discretized to {cir_length} time points from {path_length} paths")
         
         # Physical consistency checks
         if 'PathLength_m' in data and 'propagation_delays' in data:

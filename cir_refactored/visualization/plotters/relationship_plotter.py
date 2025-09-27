@@ -134,17 +134,27 @@ class RelationshipPlotter(BasePlotter):
         """Extract emission angles, reception angles, and power data"""
         emission_angles = np.degrees(np.asarray(data['EmissionAngle_rad']))
         reception_angles = np.degrees(np.asarray(data['ReceptionAngle_rad']))
-        
+
         # Find power data
         power_data = None
         for field in ['ReceivedPower', 'received_powers', 'power']:
             if field in data:
                 power_data = np.asarray(data[field])
                 break
-        
+
         if power_data is None:
             raise ValueError("No power data found for relationship plotting")
-        
+
+        # Ensure all arrays have the same length to prevent index errors
+        min_length = min(len(emission_angles), len(reception_angles), len(power_data))
+        if min_length == 0:
+            raise ValueError("No valid data points found for relationship plotting")
+
+        logger.debug(f"Truncating arrays to {min_length} points for consistency")
+        emission_angles = emission_angles[:min_length]
+        reception_angles = reception_angles[:min_length]
+        power_data = power_data[:min_length]
+
         return emission_angles, reception_angles, power_data
     
     def _generate_3d_scatter(self, data: Dict[str, Any], config: PlotConfig, 

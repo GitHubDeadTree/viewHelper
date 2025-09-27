@@ -49,6 +49,17 @@ try:
 except ImportError:
     _legacy_available = False
 
+# Import optimized visualization factory
+try:
+    from .optimized_factory import (
+        OptimizedVisualizationFactory,
+        OptimizedVisualizationConfig,
+        create_optimized_visualization_factory
+    )
+    _optimized_available = True
+except ImportError:
+    _optimized_available = False
+
 __version__ = "2.0.0"
 __author__ = "AI Assistant"
 
@@ -57,19 +68,22 @@ __all__ = [
     'BasePlotter', 'PlotConfig', 'PlotResult', 'PlotData',
     'PlotFactory', 'PlotRequest', 'get_plot_factory',
     'ThemeManager', 'get_theme_manager', 'set_global_theme',
-    
+
     # Specialized plotters
     'CIRPlotter', 'RelationshipPlotter',
-    
+
     # Rendering engines
     'MatplotlibEngine', 'EngineFactory', 'RenderingOptions',
-    
+
     # Utilities
     'DataValidator', 'DataSampler', 'PerformanceOptimizer',
     'get_data_validator', 'get_data_sampler',
-    
+
     # High-level interface
-    'create_visualization_suite', 'quick_plot'
+    'create_visualization_suite', 'quick_plot',
+
+    # Optimized interface
+    'create_optimized_visualization_suite'
 ]
 
 # High-level convenience functions
@@ -132,6 +146,30 @@ def quick_plot(plot_type: str, data: dict, output_path: str = None, **config_kwa
     
     # Generate plot
     return factory.create_plot(request)
+
+def create_optimized_visualization_suite(enable_parallel: bool = True,
+                                       enable_sampling: bool = True,
+                                       fast_mode: bool = False):
+    """
+    Create an optimized visualization suite with performance enhancements
+
+    Args:
+        enable_parallel: Enable parallel plot generation for multiple plots
+        enable_sampling: Enable intelligent data sampling for large datasets
+        fast_mode: Trade some quality for speed (reduces DPI, increases simplification)
+
+    Returns:
+        OptimizedVisualizationFactory instance
+    """
+    if not _optimized_available:
+        logger.warning("Optimized visualization not available, falling back to standard suite")
+        return create_visualization_suite()
+
+    return create_optimized_visualization_factory(
+        enable_parallel=enable_parallel,
+        enable_sampling=enable_sampling,
+        fast_mode=fast_mode
+    )
 
 # Legacy compatibility function
 def get_legacy_engine():

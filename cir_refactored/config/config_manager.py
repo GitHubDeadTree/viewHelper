@@ -246,6 +246,13 @@ class SystemConfiguration:
     disable_quality_validation: bool = False
     # New switch: physical flux summation mode (PDF-independent)
     use_physical_sum_mode: bool = False
+    # Parallel plotting configuration
+    enable_parallel_plotting: bool = True
+    max_plot_workers: int = 4
+    plot_sampling_threshold: int = 50000
+    enable_plot_sampling: bool = True
+    plot_memory_limit_mb: float = 2000.0
+    plot_timeout_seconds: float = 300.0
     
     def __post_init__(self):
         """Validate system configuration"""
@@ -281,6 +288,23 @@ class SystemConfiguration:
             raise ConfigurationError(f"geomproduct_upper_q must be in [0.5,1), got: {self.geomproduct_upper_q}")
         if not (0.0 <= self.jointpdf_lower_q < 0.5):
             raise ConfigurationError(f"jointpdf_lower_q must be in [0,0.5), got: {self.jointpdf_lower_q}")
+
+        # Validate parallel plotting configuration
+        if self.max_plot_workers <= 0:
+            raise ConfigurationError(f"max_plot_workers must be positive, got: {self.max_plot_workers}")
+        if self.max_plot_workers > 16:  # Reasonable upper limit
+            logger.warning(f"max_plot_workers {self.max_plot_workers} is very high, consider reducing")
+
+        if self.plot_sampling_threshold <= 0:
+            raise ConfigurationError(f"plot_sampling_threshold must be positive, got: {self.plot_sampling_threshold}")
+
+        if self.plot_memory_limit_mb <= 0:
+            raise ConfigurationError(f"plot_memory_limit_mb must be positive, got: {self.plot_memory_limit_mb}")
+
+        if self.plot_timeout_seconds <= 0:
+            raise ConfigurationError(f"plot_timeout_seconds must be positive, got: {self.plot_timeout_seconds}")
+        if self.plot_timeout_seconds < 30:
+            logger.warning(f"plot_timeout_seconds {self.plot_timeout_seconds} is very short, plots may timeout")
 
 @dataclass
 class ExportConfiguration:

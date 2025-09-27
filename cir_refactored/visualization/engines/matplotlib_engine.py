@@ -42,6 +42,11 @@ class RenderingOptions:
     transparent_background: bool = False
     vector_output: bool = False
     compression_level: int = 6  # For PNG
+    # Performance optimization options
+    enable_path_simplification: bool = True
+    chunk_size: int = 10000
+    max_memory_mb: float = 1000.0
+    fast_mode: bool = False  # Trade quality for speed when needed
 
 class MatplotlibEngine(RenderingEngine):
     """
@@ -65,21 +70,40 @@ class MatplotlibEngine(RenderingEngine):
     def _setup_backend(self) -> None:
         """Setup matplotlib backend and configuration"""
         matplotlib.use(self.options.backend)
-        
+
         # Configure for high quality output
         if self.options.high_quality:
             plt.rcParams['figure.dpi'] = 300
             plt.rcParams['savefig.dpi'] = 300
             plt.rcParams['savefig.bbox'] = 'tight'
             plt.rcParams['savefig.pad_inches'] = 0.1
-        
-        # Memory optimization
+
+        # Memory and performance optimization
         if self.options.optimize_memory:
-            plt.rcParams['agg.path.chunksize'] = 10000
-            plt.rcParams['path.simplify'] = True
+            plt.rcParams['agg.path.chunksize'] = self.options.chunk_size
+            plt.rcParams['path.simplify'] = self.options.enable_path_simplification
             plt.rcParams['path.simplify_threshold'] = 0.1
-        
+
+        # Fast mode optimizations (when enabled)
+        if self.options.fast_mode:
+            plt.rcParams['figure.dpi'] = 150  # Reduce DPI for speed
+            plt.rcParams['savefig.dpi'] = 150
+            plt.rcParams['path.simplify'] = True
+            plt.rcParams['path.simplify_threshold'] = 0.2  # More aggressive simplification
+            plt.rcParams['agg.path.chunksize'] = self.options.chunk_size // 2
+
+        # Consistent style settings to preserve visual appearance
+        plt.rcParams['font.family'] = 'sans-serif'
+        plt.rcParams['font.sans-serif'] = ['Arial', 'DejaVu Sans', 'Liberation Sans']
+        plt.rcParams['axes.grid'] = True
+        plt.rcParams['grid.alpha'] = 0.3
+        plt.rcParams['grid.color'] = '#E0E0E0'
+        plt.rcParams['axes.edgecolor'] = 'black'
+        plt.rcParams['axes.linewidth'] = 0.8
+
         logger.info(f"Initialized matplotlib engine with backend: {self.options.backend}")
+        if self.options.fast_mode:
+            logger.info("Fast mode enabled: reduced quality for improved performance")
     
     def create_figure(self, config: PlotConfig) -> Tuple[plt.Figure, plt.Axes]:
         """

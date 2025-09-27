@@ -37,7 +37,14 @@ class LEDConfiguration:
             return self._lambertian_order_calculated
         
         half_angle_rad = np.radians(self.half_power_angle_deg)
-        self._lambertian_order_calculated = -np.log(2) / np.log(np.cos(half_angle_rad))
+        cos_half_angle = np.cos(half_angle_rad)
+
+        # Avoid log(0) and very small values that could cause numerical issues
+        if cos_half_angle <= 1e-10 or cos_half_angle >= 1.0:
+            # For very wide angles (close to 90°) or invalid angles, use a default order
+            self._lambertian_order_calculated = 1.0
+        else:
+            self._lambertian_order_calculated = -np.log(2) / np.log(cos_half_angle)
         return self._lambertian_order_calculated
 
 @dataclass
