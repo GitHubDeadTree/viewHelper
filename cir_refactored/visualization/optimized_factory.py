@@ -144,42 +144,60 @@ class OptimizedVisualizationFactory:
         """
         start_time = time.time()
 
-        # Apply intelligent sampling if enabled and needed
-        processed_data = data
-        sampling_applied = False
-
-        if self.config.enable_sampling:
-            sampled_data, sampling_result = self.data_sampler.sample_data(data)
-            if sampling_result.compression_ratio < 1.0:
-                processed_data = sampled_data
-                sampling_applied = True
-                logger.info(f"Applied intelligent sampling: "
-                           f"{sampling_result.original_size} -> {sampling_result.sampled_size} points "
-                           f"(quality: {sampling_result.quality_score:.3f})")
-
-        # Create output directory
-        output_dir.mkdir(parents=True, exist_ok=True)
-
         # Determine which plots to generate based on data availability
-        plot_tasks = self._create_plot_tasks(processed_data, analysis_name, output_dir)
+        plot_tasks = self._create_plot_tasks(data, analysis_name, output_dir)
 
         if not plot_tasks:
             logger.warning("No plots could be generated with available data")
             return {}
 
+        # Apply intelligent sampling if enabled and needed, but skip for specific plot types
+        # that require high resolution (CIR and reflection statistics)
+        processed_tasks = []
+        sampling_applied = False
+
+        for task in plot_tasks:
+            # Skip sampling for CIR and reflection statistics plots
+            if task.plot_type in ['impulse_response_combined', 'reflection_statistics']:
+                processed_tasks.append(task)  # Use original data
+            else:
+                # Apply sampling for other plots if enabled
+                if self.config.enable_sampling:
+                    sampled_data, sampling_result = self.data_sampler.sample_data(task.data)
+                    if sampling_result.compression_ratio < 1.0:
+                        # Create new task with sampled data
+                        sampled_task = PlotTask(
+                            task_id=task.task_id,
+                            plot_type=task.plot_type,
+                            plotter_class=task.plotter_class,
+                            data=sampled_data,
+                            config=task.config,
+                            output_path=task.output_path,
+                            priority=task.priority
+                        )
+                        processed_tasks.append(sampled_task)
+                        sampling_applied = True
+                        logger.info(f"Applied intelligent sampling to {task.task_id}: "
+                                   f"{sampling_result.original_size} -> {sampling_result.sampled_size} points "
+                                   f"(quality: {sampling_result.quality_score:.3f})")
+                    else:
+                        processed_tasks.append(task)
+                else:
+                    processed_tasks.append(task)
+
         # Execute plots (parallel or sequential based on configuration)
-        if self.config.enable_parallel and len(plot_tasks) > 1:
-            results = self._execute_parallel_plots(plot_tasks)
+        if self.config.enable_parallel and len(processed_tasks) > 1:
+            results = self._execute_parallel_plots(processed_tasks)
         else:
-            results = self._execute_sequential_plots(plot_tasks)
+            results = self._execute_sequential_plots(processed_tasks)
 
         # Organize results by plot type
         organized_results = self._organize_results(results)
 
         total_time = time.time() - start_time
-        logger.info(f"Generated {len(plot_tasks)} plots in {total_time:.2f}s "
+        logger.info(f"Generated {len(processed_tasks)} plots in {total_time:.2f}s "
                    f"(sampling: {'Yes' if sampling_applied else 'No'}, "
-                   f"parallel: {'Yes' if self.config.enable_parallel and len(plot_tasks) > 1 else 'No'})")
+                   f"parallel: {'Yes' if self.config.enable_parallel and len(processed_tasks) > 1 else 'No'})")
 
         return organized_results
 

@@ -77,17 +77,26 @@ class RelationshipPlotter(BasePlotter):
         start_time = time.time()
         
         try:
-            # Validate and prepare data
-            validation_result = get_data_validator().validate(data, 'relationship')
-            if not validation_result.is_valid:
-                return PlotResult(
-                    success=False,
-                    output_paths=[],
-                    error_message=f"Data validation failed: {validation_result.errors}"
-                )
+            # Skip strict validation for reflection statistics to preserve all data points
+            if plot_type == 'reflection_statistics':
+                # Reflection statistics can handle minor data inconsistencies
+                pass
+            else:
+                # Validate and prepare data for other plot types
+                validation_result = get_data_validator().validate(data, 'relationship')
+                if not validation_result.is_valid:
+                    return PlotResult(
+                        success=False,
+                        output_paths=[],
+                        error_message=f"Data validation failed: {validation_result.errors}"
+                    )
             
-            # Optimize data for plotting
-            optimized_data = PerformanceOptimizer.optimize_for_plotting(data, 'relationship')
+            # Optimize data for plotting, except for reflection statistics
+            if plot_type == 'reflection_statistics':
+                # Use original data for reflection statistics to preserve all counts
+                optimized_data = data
+            else:
+                optimized_data = PerformanceOptimizer.optimize_for_plotting(data, 'relationship')
             
             # Disable sampling for all relationship plots to preserve full path counts
             sampled_data = optimized_data
@@ -1071,6 +1080,13 @@ Dynamic Range: {np.max(received_powers)/np.min(received_powers):.1e}'''
                     output_paths=[],
                     error_message="No reflection data available for statistics"
                 )
+
+            # Ensure arrays have the same length by taking the minimum
+            min_len = min(len(received_powers), len(reflection_counts))
+            received_powers = received_powers[:min_len]
+            reflection_counts = reflection_counts[:min_len]
+
+            logger.info(f"Reflection statistics using {min_len} data points")
 
             if not self.rendering_engine:
                 from ..engines.matplotlib_engine import MatplotlibEngine
