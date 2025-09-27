@@ -101,6 +101,16 @@ class MatplotlibEngine(RenderingEngine):
         plt.rcParams['axes.edgecolor'] = 'black'
         plt.rcParams['axes.linewidth'] = 0.8
 
+        # Disable LaTeX rendering to avoid parsing errors
+        plt.rcParams['text.usetex'] = False
+        plt.rcParams['mathtext.default'] = 'regular'
+        plt.rcParams['axes.formatter.use_mathtext'] = False
+        plt.rcParams['legend.numpoints'] = 1
+        plt.rcParams['legend.scatterpoints'] = 1
+        # Disable scientific notation formatting that might trigger LaTeX
+        plt.rcParams['axes.formatter.limits'] = (-7, 7)
+        plt.rcParams['axes.formatter.useoffset'] = False
+
         logger.info(f"Initialized matplotlib engine with backend: {self.options.backend}")
         if self.options.fast_mode:
             logger.info("Fast mode enabled: reduced quality for improved performance")

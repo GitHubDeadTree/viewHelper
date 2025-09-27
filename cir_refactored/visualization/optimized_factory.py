@@ -204,7 +204,7 @@ class OptimizedVisualizationFactory:
                     plotter_class=CIRPlotter,
                     data=data,
                     config=config,
-                    output_path=output_dir / f"{analysis_name}_cir_analysis",
+                    output_path=output_dir / f"{analysis_name}_impulse_response_combined",
                     priority=1
                 )
                 tasks.append(task)

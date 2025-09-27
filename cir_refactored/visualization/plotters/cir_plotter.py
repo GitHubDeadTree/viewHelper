@@ -14,6 +14,7 @@ Date: 2025-08-31
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+from matplotlib.ticker import FuncFormatter
 from scipy import signal
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional, Union, Any
@@ -27,6 +28,20 @@ logger = logging.getLogger(__name__)
 
 class CIRPlotter(BasePlotter):
     """Specialized plotter for CIR analysis and visualization"""
+
+    def __init__(self):
+        super().__init__()
+
+    def _safe_scientific_formatter(self, x, pos):
+        """Safe scientific notation formatter without LaTeX"""
+        if x == 0:
+            return '0'
+        elif abs(x) >= 1e-3 and abs(x) < 1e3:
+            return f'{x:.3g}'
+        else:
+            exp = int(np.floor(np.log10(abs(x))))
+            mantissa = x / (10 ** exp)
+            return f'{mantissa:.2f}e{exp:+d}'
     
     def get_supported_plot_types(self) -> List[str]:
         """Get supported CIR plot types"""
@@ -123,8 +138,11 @@ class CIRPlotter(BasePlotter):
         time_ns = time_axis * 1e9
         
         # Plot impulse response
-        ax.plot(time_ns, cir_data, linewidth=1.5, alpha=0.8, 
+        ax.plot(time_ns, cir_data, linewidth=1.5, alpha=0.8,
                 color=self.get_color_palette(1)[0])
+
+        # Apply safe formatter to avoid LaTeX issues
+        ax.yaxis.set_major_formatter(FuncFormatter(self._safe_scientific_formatter))
         
         # Customize plot
         ax.set_xlabel('Time Delay (ns)')
@@ -143,18 +161,22 @@ class CIRPlotter(BasePlotter):
         total_power = np.sum(cir_data)
         mean_delay = np.sum(time_ns * cir_data) / total_power if total_power > 0 else 0
         
+        # Add statistics text without problematic formatting
         stats_text = f'Total Power: {total_power:.2e} W\n'
         stats_text += f'Mean Delay: {mean_delay:.2f} ns\n'
         stats_text += f'Peak Power: {peak_power:.2e} W'
-        
-        self.add_statistics_text(ax, np.array([total_power, mean_delay, peak_power]))
+
+        # Add simple text without statistics box to avoid LaTeX issues
+        ax.text(0.98, 0.02, stats_text, transform=ax.transAxes,
+               fontsize=9, bbox=dict(boxstyle="round,pad=0.5", facecolor='white', alpha=0.8),
+               horizontalalignment='right', verticalalignment='bottom')
         
         if config.show_legend:
             ax.legend()
         
         # Apply theme
-        if self.theme_provider:
-            self.theme_provider.apply_to_axes(ax)
+        # if self.theme_provider:
+        #     self.theme_provider.apply_to_axes(ax)
         
         plt.tight_layout()
         
@@ -185,6 +207,9 @@ class CIRPlotter(BasePlotter):
             ax.semilogy(time_ns[nonzero_mask], cir_data[nonzero_mask],
                        linewidth=1.5, alpha=0.8, marker='.',
                        markersize=2, color=self.get_color_palette(1)[0])
+
+        # Apply safe formatter to avoid LaTeX issues
+        ax.yaxis.set_major_formatter(FuncFormatter(self._safe_scientific_formatter))
         
         # Customize plot
         ax.set_xlabel('Time Delay (ns)')
@@ -203,8 +228,8 @@ class CIRPlotter(BasePlotter):
                    verticalalignment='top')
         
         # Apply theme
-        if self.theme_provider:
-            self.theme_provider.apply_to_axes(ax)
+        # if self.theme_provider:
+        #     self.theme_provider.apply_to_axes(ax)
         
         plt.tight_layout()
         
@@ -218,71 +243,84 @@ class CIRPlotter(BasePlotter):
                                   output_path: Path) -> PlotResult:
         """Generate combined linear and log scale CIR plot"""
         time_axis, cir_data = self._extract_cir_data(data)
-        
+
         if not self.rendering_engine:
             from ..engines.matplotlib_engine import MatplotlibEngine
             engine = MatplotlibEngine()
         else:
             engine = self.rendering_engine
-        
-        # Create subplots
-        fig, (ax1, ax2) = engine.create_subplots(config, 1, 2)
-        
+
+        # Create figure with subplots manually to avoid issues
+        fig = plt.figure(figsize=(config.width_inches * 2, config.height_inches),
+                        dpi=getattr(config, 'dpi', 300))
+
+        ax1 = fig.add_subplot(1, 2, 1)
+        ax2 = fig.add_subplot(1, 2, 2)
+
         time_ns = time_axis * 1e9
         colors = self.get_color_palette(2)
-        
+
         # Linear scale plot
         ax1.plot(time_ns, cir_data, linewidth=1.5, alpha=0.8, color=colors[0])
         ax1.set_xlabel('Time Delay (ns)')
         ax1.set_ylabel('Received Power (W)')
         ax1.set_title('Linear Scale')
-        
+        ax1.grid(True, alpha=0.3)
+        # Apply safe formatter to avoid LaTeX issues
+        ax1.yaxis.set_major_formatter(FuncFormatter(self._safe_scientific_formatter))
+
         # Add peak marker
-        peak_idx = np.argmax(cir_data)
-        ax1.plot(time_ns[peak_idx], cir_data[peak_idx], 'ro', markersize=6)
-        
+        if len(cir_data) > 0:
+            peak_idx = np.argmax(cir_data)
+            ax1.plot(time_ns[peak_idx], cir_data[peak_idx], 'ro', markersize=6)
+
         # Log scale plot
         nonzero_mask = cir_data > 0
         if np.any(nonzero_mask):
             ax2.semilogy(time_ns[nonzero_mask], cir_data[nonzero_mask],
-                        linewidth=1.5, alpha=0.8, marker='.', 
+                        linewidth=1.5, alpha=0.8, marker='.',
                         markersize=2, color=colors[1])
-        
+
         ax2.set_xlabel('Time Delay (ns)')
         ax2.set_ylabel('Received Power (W) [Log Scale]')
         ax2.set_title('Log Scale')
-        
+        ax2.grid(True, alpha=0.3)
+        # Apply safe formatter to avoid LaTeX issues
+        ax2.yaxis.set_major_formatter(FuncFormatter(self._safe_scientific_formatter))
+
         # Add subplot labels
-        self.add_subplot_label(ax1, '(a)', 'top-left')
-        self.add_subplot_label(ax2, '(b)', 'top-left')
-        
+        ax1.text(0.02, 0.98, '(a)', transform=ax1.transAxes, fontsize=12, fontweight='bold',
+                 verticalalignment='top')
+        ax2.text(0.02, 0.98, '(b)', transform=ax2.transAxes, fontsize=12, fontweight='bold',
+                 verticalalignment='top')
+
         # Calculate and display key metrics
         total_power = np.sum(cir_data)
         mean_delay = np.sum(time_ns * cir_data) / total_power if total_power > 0 else 0
-        
+
         # RMS delay spread
         second_moment = np.sum(time_ns**2 * cir_data) / total_power if total_power > 0 else 0
-        rms_delay_spread = np.sqrt(second_moment - mean_delay**2) if second_moment >= mean_delay**2 else 0
-        
-        # Add metrics text
-        metrics_text = f'Total Power: {total_power:.2e} W\n'
+        rms_delay_spread = np.sqrt(max(0, second_moment - mean_delay**2))
+
+        # Add metrics text with safe formatting
+        metrics_text = f'Total Power: {total_power:.3g} W\n'
         metrics_text += f'Mean Delay: {mean_delay:.2f} ns\n'
         metrics_text += f'RMS Delay Spread: {rms_delay_spread:.2f} ns'
-        
-        fig.text(0.02, 0.02, metrics_text, fontsize=10,
-                bbox=dict(boxstyle="round,pad=0.5", facecolor='lightblue', alpha=0.8))
-        
+
+        fig.text(0.02, 0.02, metrics_text, fontsize=9,
+                bbox=dict(boxstyle="round,pad=0.3", facecolor='lightblue', alpha=0.7))
+
         # Apply theme
-        if self.theme_provider:
-            self.theme_provider.apply_to_axes(ax1)
-            self.theme_provider.apply_to_axes(ax2)
-        
+        # if self.theme_provider:
+        #     self.theme_provider.apply_to_axes(ax1)
+        #     self.theme_provider.apply_to_axes(ax2)
+
         plt.tight_layout()
-        
+
         # Save
         saved_paths = engine.save_figure(fig, output_path, config.save_formats)
         engine.cleanup(fig)
-        
+
         return PlotResult(success=True, output_paths=saved_paths, data_points=len(cir_data))
     
     def _generate_frequency_response(self, data: Dict[str, Any], config: PlotConfig,
@@ -351,11 +389,11 @@ class CIRPlotter(BasePlotter):
         # Add subplot labels
         self.add_subplot_label(ax1, '(a)', 'top-right')
         self.add_subplot_label(ax2, '(b)', 'top-right')
-        
+
         # Apply theme
-        if self.theme_provider:
-            self.theme_provider.apply_to_axes(ax1)
-            self.theme_provider.apply_to_axes(ax2)
+        # if self.theme_provider:
+        #     self.theme_provider.apply_to_axes(ax1)
+        #     self.theme_provider.apply_to_axes(ax2)
         
         plt.tight_layout()
         
